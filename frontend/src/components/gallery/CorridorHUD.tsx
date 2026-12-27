@@ -30,7 +30,7 @@ export function CorridorHUD({
       {/* Active Artwork Title Overlay — positioned cleanly over the open terrazzo center floor */}
       <div
         key={artwork.id}
-        className="pointer-events-auto max-w-xl animate-[fadeUp_420ms_cubic-bezier(0.22,1,0.36,1)] short-landscape:ml-0 md:ml-[21vw] short-landscape:md:ml-[4vw]"
+        className="pointer-events-auto max-w-xl animate-[fadeUp_520ms_cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity] short-landscape:ml-0 md:ml-[21vw] short-landscape:md:ml-[4vw]"
       >
         <button
           type="button"

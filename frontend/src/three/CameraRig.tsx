@@ -16,7 +16,8 @@ import {
 
 interface CameraRigProps {
   bays: GalleryBayInstance[]
-  scrollSTarget: number
+  scrollSTargetRef: MutableRefObject<number>
+  scrollVelocityRef: MutableRefObject<number>
   focusedBayId: string | null
   artworkSizes: Record<string, SizeId>
   isModalOpen: boolean
@@ -30,7 +31,8 @@ const UP = new THREE.Vector3(0, 1, 0)
 
 export function CameraRig({
   bays,
-  scrollSTarget,
+  scrollSTargetRef,
+  scrollVelocityRef,
   focusedBayId,
   artworkSizes,
   isModalOpen,
@@ -39,7 +41,8 @@ export function CameraRig({
   onActiveChange,
 }: CameraRigProps) {
   const { camera, size, get } = useThree()
-  const smoothSRef = useRef(scrollSTarget)
+  const smoothSRef = useRef(0)
+  const smoothWallBiasRef = useRef(1)
   const lookAtRef = useRef(new THREE.Vector3())
   const pointerRef = useRef({ x: 0, y: 0 })
   const smoothPointerRef = useRef({ x: 0, y: 0 })
@@ -58,15 +61,20 @@ export function CameraRig({
   const targetLookScratch = useRef(new THREE.Vector3())
 
   const aspect = size.width / Math.max(size.height, 1)
+  // Wider FOV in mobile portrait corridor shows BOTH gallery walls simultaneously;
+  // smoothly narrows to distortion-free 60° when looking closer at a painting.
+  const corridorFov = aspect < 0.65 ? 82 : aspect < 0.85 ? 70 : aspect < 1.05 ? 50 : 44
+  const focusFov = aspect < 0.65 ? 62 : aspect < 0.85 ? 58 : aspect < 1.05 ? 50 : 44
+  const targetFov = focusedBayId ? focusFov : corridorFov
 
   useEffect(() => {
+    if (initializedRef.current) return
     const cam = get().camera as THREE.PerspectiveCamera
-    const targetFov = aspect < 0.65 ? 62 : aspect < 0.85 ? 58 : aspect < 1.05 ? 50 : 44
     if (Math.abs(cam.fov - targetFov) > 0.1) {
       cam.fov = targetFov
       cam.updateProjectionMatrix()
     }
-  }, [aspect, get])
+  }, [targetFov, get])
 
   useEffect(() => {
     if (isMobile) return
@@ -86,28 +94,55 @@ export function CameraRig({
     }
   }, [])
 
+  // Smoothstep-interpolated wall bias between the two bracketing bays along the loop:
+  // hits exact ±1 at every painting AND glides seamlessly through 0 between opposite walls (zero cuts!).
   const getWallBiasAtS = (rawS: number) => {
-    let bestBias = 1
-    let bestDist = Infinity
+    if (bays.length === 0) return 1
+    if (bays.length === 1) return bays[0].wall === 'right' ? 1 : -1
+
+    let prevBay = bays[0]
+    let nextBay = bays[0]
+    let prevDist = -Infinity
+    let nextDist = Infinity
+
     for (let i = 0; i < bays.length; i++) {
       const b = bays[i]
-      const d = Math.abs(loopDelta(rawS, b.s))
-      if (d < bestDist) {
-        bestDist = d
-        bestBias = b.wall === 'right' ? 0.92 : -0.78
+      // loopDelta(rawS, b.s) is positive when b is ahead of rawS, negative when behind
+      const d = loopDelta(rawS, b.s)
+      if (d <= 0 && d > prevDist) {
+        prevDist = d
+        prevBay = b
+      }
+      if (d >= 0 && d < nextDist) {
+        nextDist = d
+        nextBay = b
       }
     }
-    return bestBias
+
+    const aBias = prevBay.wall === 'right' ? 1 : -1
+    const bBias = nextBay.wall === 'right' ? 1 : -1
+    const span = nextDist - prevDist
+    if (span < 0.001) return aBias
+    const rawT = THREE.MathUtils.clamp(-prevDist / span, 0, 1)
+    const smoothT = rawT * rawT * (3 - 2 * rawT)
+    return THREE.MathUtils.lerp(aBias, bBias, smoothT)
   }
 
   useEffect(() => {
     if (initializedRef.current) return
     initializedRef.current = true
-    const pose = getCorridorCameraPoseAtS(scrollSTarget, getWallBiasAtS(scrollSTarget), aspect)
+    const startS = scrollSTargetRef.current
+    const startBias = getWallBiasAtS(startS)
+    smoothSRef.current = startS
+    smoothWallBiasRef.current = startBias
+    const pose = getCorridorCameraPoseAtS(startS, startBias, aspect)
+    const cam = get().camera as THREE.PerspectiveCamera
+    cam.fov = targetFov
+    cam.updateProjectionMatrix()
     camera.position.copy(pose.position)
     lookAtRef.current.copy(pose.lookAt)
     camera.lookAt(lookAtRef.current)
-    cameraSRef.current = wrapS(scrollSTarget)
+    cameraSRef.current = wrapS(startS)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -127,7 +162,7 @@ export function CameraRig({
       const bay = bays.find((b) => b.bayId === focusedBayId)
       if (!bay) return
       const scale = getSizeOption(artworkSizes[bay.artwork.id] ?? 'md').scale
-      const targetPose = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, cam.fov, size.height)
+      const targetPose = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, focusFov, size.height)
       cameraSRef.current = wrapS(bay.s)
 
       if (prefersReduced) {
@@ -157,9 +192,13 @@ export function CameraRig({
         ease: 'power3.inOut',
       })
     } else {
-      const targetPose = getCorridorCameraPoseAtS(scrollSTarget, getWallBiasAtS(scrollSTarget), aspect)
-      smoothSRef.current = scrollSTarget
-      cameraSRef.current = wrapS(scrollSTarget)
+      const targetS = scrollSTargetRef.current
+      const targetBias = getWallBiasAtS(targetS)
+      const targetPose = getCorridorCameraPoseAtS(targetS, targetBias, aspect)
+      smoothSRef.current = targetS
+      smoothWallBiasRef.current = targetBias
+      scrollVelocityRef.current = 0
+      cameraSRef.current = wrapS(targetS)
 
       if (prefersReduced) {
         cam.position.copy(targetPose.position)
@@ -195,6 +234,15 @@ export function CameraRig({
     const dt = Math.min(delta, 0.05)
     const cam = get().camera as THREE.PerspectiveCamera
 
+    // Smoothly morph FOV between wide two-wall mobile corridor and distortion-free close-up view
+    if (Math.abs(cam.fov - targetFov) > 0.04) {
+      cam.fov = THREE.MathUtils.lerp(cam.fov, targetFov, 1 - Math.exp(-5.5 * dt))
+      cam.updateProjectionMatrix()
+    } else if (cam.fov !== targetFov) {
+      cam.fov = targetFov
+      cam.updateProjectionMatrix()
+    }
+
     if (!isMobile) {
       const pxTarget = isModalOpen ? 0 : pointerRef.current.x
       const pyTarget = isModalOpen ? 0 : pointerRef.current.y
@@ -208,7 +256,7 @@ export function CameraRig({
         const bay = bays.find((b) => b.bayId === focusedBayId)
         if (bay) {
           const scale = getSizeOption(artworkSizes[bay.artwork.id] ?? 'md').scale
-          const goal = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, cam.fov, size.height)
+          const goal = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, focusFov, size.height)
           const damp = 1 - Math.exp(-6.5 * dt)
 
           if (isMobile) {
@@ -238,8 +286,17 @@ export function CameraRig({
       return
     }
 
-    const damp = 1 - Math.exp(-(isMobile ? 9.5 : 6.4) * dt)
-    smoothSRef.current = THREE.MathUtils.lerp(smoothSRef.current, scrollSTarget, damp)
+    // Integrate frame-rate-independent touch momentum directly in WebGL render loop (zero React re-renders!)
+    const vel = scrollVelocityRef.current
+    if (vel !== 0) {
+      const frameScale = dt * 60
+      scrollSTargetRef.current += vel * frameScale
+      const nextVel = vel * Math.pow(0.92, frameScale)
+      scrollVelocityRef.current = Math.abs(nextVel) < 0.008 ? 0 : nextVel
+    }
+
+    const sDamp = 1 - Math.exp(-(isMobile ? 6.0 : 5.6) * dt)
+    smoothSRef.current = THREE.MathUtils.lerp(smoothSRef.current, scrollSTargetRef.current, sDamp)
     const wrapped = wrapS(smoothSRef.current)
     cameraSRef.current = wrapped
 
@@ -262,10 +319,20 @@ export function CameraRig({
       }
     }
 
-    const pose = getCorridorCameraPoseAtS(wrapped, getWallBiasAtS(wrapped), aspect)
+    const targetBias = getWallBiasAtS(wrapped)
+    const biasDamp = 1 - Math.exp(-(isMobile ? 4.4 : 4.2) * dt)
+    smoothWallBiasRef.current = THREE.MathUtils.lerp(
+      smoothWallBiasRef.current,
+      targetBias,
+      biasDamp
+    )
+
+    const pose = getCorridorCameraPoseAtS(wrapped, smoothWallBiasRef.current, aspect)
+    const posDamp = 1 - Math.exp(-(isMobile ? 7.8 : 8.4) * dt)
+    const lookDamp = 1 - Math.exp(-(isMobile ? 6.6 : 7.4) * dt)
     if (isMobile) {
-      cam.position.lerp(pose.position, Math.min(1, damp * 1.45))
-      lookAtRef.current.lerp(pose.lookAt, Math.min(1, damp * 1.45))
+      cam.position.lerp(pose.position, posDamp)
+      lookAtRef.current.lerp(pose.lookAt, lookDamp)
     } else {
       fwdScratch.current.copy(pose.lookAt).sub(pose.position).normalize()
       rightScratch.current.copy(fwdScratch.current).cross(UP).normalize()
@@ -279,8 +346,8 @@ export function CameraRig({
         .copy(pose.lookAt)
         .addScaledVector(rightScratch.current, px * 0.35)
       targetLookScratch.current.y += py * 0.4
-      cam.position.lerp(targetPosScratch.current, Math.min(1, damp * 1.45))
-      lookAtRef.current.lerp(targetLookScratch.current, Math.min(1, damp * 1.45))
+      cam.position.lerp(targetPosScratch.current, posDamp)
+      lookAtRef.current.lerp(targetLookScratch.current, lookDamp)
     }
 
     cam.lookAt(lookAtRef.current)

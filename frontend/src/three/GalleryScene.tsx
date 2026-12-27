@@ -414,6 +414,7 @@ export function GalleryScene({
     const speed = 1 - Math.exp(-5.5 * dt)
     const activeBayId = bays[activeBayIndex]?.bayId
 
+    let dirty = false
     for (let i = 0; i < bayMeta.length; i++) {
       const m = bayMeta[i]
       const id = m.bay.bayId
@@ -423,13 +424,17 @@ export function GalleryScene({
       const curS = scaleMapRef.current.get(id) ?? targetScale
       if (Math.abs(curF - targetFocus) > 0.001) {
         focusMapRef.current.set(id, THREE.MathUtils.lerp(curF, targetFocus, speed))
-      } else {
+        dirty = true
+      } else if (curF !== targetFocus) {
         focusMapRef.current.set(id, targetFocus)
+        dirty = true
       }
       if (Math.abs(curS - targetScale) > 0.001) {
         scaleMapRef.current.set(id, THREE.MathUtils.lerp(curS, targetScale, speed))
-      } else {
+        dirty = true
+      } else if (curS !== targetScale) {
         scaleMapRef.current.set(id, targetScale)
+        dirty = true
       }
     }
 
@@ -439,13 +444,18 @@ export function GalleryScene({
 
     // Only re-sort nearest artworks when camera moves > 0.45 m or focus changes (eliminates GC stutter!)
     const moved = Number.isNaN(lastSortSRef.current) || Math.abs(loopDelta(lastSortSRef.current, refS)) > 0.45
-    if (moved || lastSortFocusRef.current !== focusedBayId) {
+    const focusChanged = lastSortFocusRef.current !== focusedBayId
+    if (moved || focusChanged) {
       lastSortSRef.current = refS
       lastSortFocusRef.current = focusedBayId
       sortIndicesByDistance(rightOrderRef.current, rightMeta, refS)
       sortIndicesByDistance(leftOrderRef.current, leftMeta, refS)
       sortIndicesByDistance(floorOrderRef.current, bayMeta, refS)
+      dirty = true
     }
+
+    // Skip redundant shader uniform uploads once camera & focus halos have settled
+    if (!dirty) return
 
     const writeWall = (
       indices: number[],

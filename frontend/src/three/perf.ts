@@ -53,10 +53,10 @@ export function detectRenderProfile(): RenderProfile {
       isMobile: true,
       isLowEnd,
       // Cap DPR tightly on high-density phones (3x displays otherwise shade 9x pixels!)
-      maxDpr: isLowEnd ? 1.15 : 1.35,
-      // Keep lush nearby color spill while halving fragment shader loop ALU cost
-      wallSlots: isLowEnd ? 5 : 6,
-      floorSlots: isLowEnd ? 4 : 6,
+      maxDpr: isLowEnd ? 1.0 : 1.25,
+      // Keep lush nearby color spill while trimming fragment shader loop ALU cost for higher mobile FPS
+      wallSlots: isLowEnd ? 4 : 5,
+      floorSlots: isLowEnd ? 4 : 5,
       loopSegments: isLowEnd ? 156 : 196,
       terrazzoSize: 512,
       plaqueWidth: 512,

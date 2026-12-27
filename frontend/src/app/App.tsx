@@ -94,8 +94,9 @@ export default function App() {
   // Deterministic GPU/CPU profile tuned for lag-free mobile rendering
   const perf = useMemo(() => detectRenderProfile(), [])
 
-  // Unbounded continuous loop scroll coordinate (-inf .. +inf) — loops infinitely forever!
-  const [scrollSTarget, setScrollSTarget] = useState<number>(HERO_START_S)
+  // Unbounded continuous loop scroll refs (ZERO React re-renders during touch, wheel, or momentum scroll!)
+  const scrollSTargetRef = useRef<number>(HERO_START_S)
+  const scrollVelocityRef = useRef<number>(0)
   const [activeBayIndex, setActiveBayIndex] = useState<number>(0)
   const [activeZoneName, setActiveZoneName] = useState<string>(() => sampleLoop(HERO_START_S).zoneName)
   const [focusedBayId, setFocusedBayId] = useState<string | null>(null)
@@ -119,21 +120,13 @@ export default function App() {
   const [sceneReady, setSceneReady] = useState(false)
 
   const touchStartRef = useRef<{ x: number; y: number; t: number } | null>(null)
-  const touchVelocityRef = useRef(0)
-  const inertiaRafRef = useRef<number | null>(null)
   const dragStartRef = useRef<{ x: number; scrollS: number } | null>(null)
   const isDraggingRef = useRef(false)
   const addedTimerRef = useRef<number | null>(null)
 
   const stopInertia = useCallback(() => {
-    if (inertiaRafRef.current !== null) {
-      window.cancelAnimationFrame(inertiaRafRef.current)
-      inertiaRafRef.current = null
-    }
-    touchVelocityRef.current = 0
+    scrollVelocityRef.current = 0
   }, [])
-
-  useEffect(() => stopInertia, [stopInertia])
 
   // Load persisted admin edits & custom user paintings from IndexedDB on boot
   useEffect(() => {
@@ -401,9 +394,10 @@ export default function App() {
     const onWheel = (e: WheelEvent) => {
       if (activeSection !== 'gallery' || bagOpen || focusedBayId) return
       e.preventDefault()
+      scrollVelocityRef.current = 0
       const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX
       // Roughly 1 wheel notch (~100px) advances ~1.35 m smoothly around the loop forever
-      setScrollSTarget((prev) => prev + delta * 0.0135)
+      scrollSTargetRef.current += delta * 0.0135
     }
     window.addEventListener('wheel', onWheel, { passive: false })
     return () => window.removeEventListener('wheel', onWheel)
@@ -417,7 +411,7 @@ export default function App() {
       const nextIdx = (activeBayIndex + delta + bays.length) % bays.length
       const nextBay = bays[nextIdx]
       setActiveBayIndex(nextIdx)
-      setScrollSTarget((prev) => prev + loopDelta(wrapS(prev), nextBay.s))
+      scrollSTargetRef.current += loopDelta(wrapS(scrollSTargetRef.current), nextBay.s)
       if (focusedBayId) {
         setFocusedBayId(nextBay.bayId)
         setQuantity(1)
@@ -470,7 +464,7 @@ export default function App() {
     stopInertia()
     updateSection('gallery')
     setActiveBayIndex(bay.bayIndex)
-    setScrollSTarget((prev) => prev + loopDelta(wrapS(prev), bay.s))
+    scrollSTargetRef.current += loopDelta(wrapS(scrollSTargetRef.current), bay.s)
     setFocusedBayId(bay.bayId)
     setQuantity(1)
     setAddedFeedback(false)
@@ -677,39 +671,27 @@ export default function App() {
     const dt = Math.max(8, now - touchStartRef.current.t)
     const dx = touchStartRef.current.x - e.touches[0].clientX
     const dy = touchStartRef.current.y - e.touches[0].clientY
-    const deltaS = (dy + dx * 0.9) * 0.036
+    const deltaS = (dy + dx * 0.9) * 0.032
     touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: now }
-    const instVel = THREE.MathUtils.clamp((deltaS / dt) * 16.67, -1.6, 1.6)
-    touchVelocityRef.current = touchVelocityRef.current * 0.4 + instVel * 0.6
-    setScrollSTarget((prev) => prev + deltaS)
+    const instVel = THREE.MathUtils.clamp((deltaS / dt) * 16.67, -1.25, 1.25)
+    scrollVelocityRef.current = scrollVelocityRef.current * 0.45 + instVel * 0.55
+    scrollSTargetRef.current += deltaS
   }
 
   const handleTouchEnd = () => {
     if (!touchStartRef.current) return
     touchStartRef.current = null
-    if (Math.abs(touchVelocityRef.current) < 0.03) {
-      touchVelocityRef.current = 0
-      return
+    if (Math.abs(scrollVelocityRef.current) < 0.02) {
+      scrollVelocityRef.current = 0
     }
-    const tick = () => {
-      const v = touchVelocityRef.current
-      if (Math.abs(v) < 0.015) {
-        inertiaRafRef.current = null
-        touchVelocityRef.current = 0
-        return
-      }
-      setScrollSTarget((prev) => prev + v)
-      touchVelocityRef.current = v * 0.92
-      inertiaRafRef.current = window.requestAnimationFrame(tick)
-    }
-    inertiaRafRef.current = window.requestAnimationFrame(tick)
   }
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (e.pointerType !== 'mouse' || activeSection !== 'gallery' || bagOpen || focusedBayId) return
     const target = e.target as HTMLElement | null
     if (target?.closest('button, a, aside, header, input, select, textarea')) return
-    dragStartRef.current = { x: e.clientX, scrollS: scrollSTarget }
+    scrollVelocityRef.current = 0
+    dragStartRef.current = { x: e.clientX, scrollS: scrollSTargetRef.current }
     isDraggingRef.current = false
   }
 
@@ -718,7 +700,7 @@ export default function App() {
     const dx = dragStartRef.current.x - e.clientX
     if (Math.abs(dx) > 6) isDraggingRef.current = true
     if (isDraggingRef.current) {
-      setScrollSTarget(dragStartRef.current.scrollS + dx * 0.028)
+      scrollSTargetRef.current = dragStartRef.current.scrollS + dx * 0.028
     }
   }
 
@@ -737,10 +719,11 @@ export default function App() {
   }, [focusedBayId])
 
   const handleHome = () => {
+    stopInertia()
     updateSection('gallery')
     setFocusedBayId(null)
     setActiveBayIndex(0)
-    setScrollSTarget((prev) => prev + loopDelta(wrapS(prev), HERO_START_S))
+    scrollSTargetRef.current += loopDelta(wrapS(scrollSTargetRef.current), HERO_START_S)
     setBagOpen(false)
   }
 
@@ -816,7 +799,8 @@ export default function App() {
             >
               <CameraRig
                 bays={bays}
-                scrollSTarget={scrollSTarget}
+                scrollSTargetRef={scrollSTargetRef}
+                scrollVelocityRef={scrollVelocityRef}
                 focusedBayId={focusedBayId}
                 artworkSizes={artworkSizes}
                 isModalOpen={bagOpen || activeSection !== 'gallery'}

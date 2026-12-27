@@ -408,24 +408,25 @@ export function getCorridorCameraPoseAtS(
   const isNarrow = aspect < 0.85
 
   if (isNarrow) {
-    // Frame the active painting cleanly on portrait screens while keeping the sweeping gallery ahead
-    const wallSign = activeWallBias >= 0 ? 1 : -1
-    const camBack = 7.4
+    // Centered wide architectural mobile framing: keeps BOTH gallery walls & upcoming works
+    // visible simultaneously while gently leaning toward the active painting (zero sudden cuts).
+    const wallBias = THREE.MathUtils.clamp(activeWallBias, -1, 1)
+    const camBack = 9.8
     const camS = rawS - camBack
     const camSample = sampleLoop(camS)
-    const lateralOffset = THREE.MathUtils.clamp(-wallSign * 1.45, -1.65, 1.65)
+    const lateralOffset = THREE.MathUtils.clamp(-wallBias * 0.16, -0.25, 0.25)
     const position = camSample.position
       .clone()
       .addScaledVector(camSample.right, lateralOffset)
-      .setY(1.68)
+      .setY(1.66)
 
-    const lookAheadS = camS + 8.6
+    const lookAheadS = camS + 12.2
     const lookSample = sampleLoop(lookAheadS)
-    const lookLateral = THREE.MathUtils.clamp(wallSign * 2.15, -2.25, 2.25)
+    const lookLateral = THREE.MathUtils.clamp(wallBias * 0.22, -0.3, 0.3)
     const lookAt = lookSample.position
       .clone()
       .addScaledVector(lookSample.right, lookLateral)
-      .setY(1.82)
+      .setY(1.74)
 
     return { position, lookAt }
   }

@@ -1,0 +1,375 @@
+import * as THREE from 'three'
+import type { FrameId } from '../data/artworks'
+
+/** Deterministic pseudo-random generator for consistent procedural textures */
+function mulberry32(seed: number) {
+  let a = seed >>> 0
+  return () => {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/**
+ * Generates a high-resolution seamless warm museum terrazzo floor texture
+ * matching soft speckled cream, terracotta, rose, sage, slate, and ochre chips.
+ */
+export function createTerrazzoTexture(): THREE.CanvasTexture {
+  const size = 1024
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')!
+  const rand = mulberry32(4207)
+
+  // Luminous warm off-white mineral cement base
+  ctx.fillStyle = '#ece9e3'
+  ctx.fillRect(0, 0, size, size)
+
+  // Subtle tonal stone wash
+  for (let i = 0; i < 180; i++) {
+    const x = rand() * size
+    const y = rand() * size
+    const r = 24 + rand() * 88
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r)
+    const warm = rand() > 0.5
+    grad.addColorStop(0, warm ? 'rgba(232, 224, 214, 0.14)' : 'rgba(246, 245, 242, 0.16)')
+    grad.addColorStop(1, 'rgba(236, 233, 227, 0)')
+    ctx.fillStyle = grad
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  // Curated terrazzo aggregate palette (subtle, refined, gallery-appropriate)
+  const chipPalette = [
+    '#d9c6bc', // soft blush stone
+    '#c7a594', // muted terracotta
+    '#d5cab7', // warm sand
+    '#aeb9bd', // cool slate mist
+    '#b8c2b1', // pale sage chip
+    '#e0d8cc', // chalk pebble
+    '#b99d8d', // warm taupe
+    '#cfaeb1', // dusty rose chip
+    '#dfd5a9', // faint ochre
+    '#a3a09b', // subtle charcoal speck
+  ]
+
+  // Helper draws chip wrapped seamlessly across edges
+  const drawChip = (cx: number, cy: number, radius: number, color: string, alpha: number) => {
+    const sides = 4 + Math.floor(rand() * 4)
+    const angles: number[] = []
+    for (let s = 0; s < sides; s++) {
+      angles.push((s / sides) * Math.PI * 2 + (rand() - 0.5) * 0.55)
+    }
+    const radii = angles.map(() => radius * (0.55 + rand() * 0.65))
+    const rot = rand() * Math.PI * 2
+
+    const offsets = [
+      [0, 0],
+      [-size, 0],
+      [size, 0],
+      [0, -size],
+      [0, size],
+    ]
+    ctx.globalAlpha = alpha
+    ctx.fillStyle = color
+    for (const [ox, oy] of offsets) {
+      if (cx + ox < -40 || cx + ox > size + 40 || cy + oy < -40 || cy + oy > size + 40) continue
+      ctx.beginPath()
+      for (let s = 0; s < sides; s++) {
+        const a = angles[s] + rot
+        const px = cx + ox + Math.cos(a) * radii[s]
+        const py = cy + oy + Math.sin(a) * radii[s]
+        if (s === 0) ctx.moveTo(px, py)
+        else ctx.lineTo(px, py)
+      }
+      ctx.closePath()
+      ctx.fill()
+    }
+  }
+
+  // Fine mineral grain specks
+  for (let i = 0; i < 1600; i++) {
+    const color = chipPalette[Math.floor(rand() * chipPalette.length)]
+    drawChip(rand() * size, rand() * size, 1.5 + rand() * 3.5, color, 0.35 + rand() * 0.35)
+  }
+
+  // Medium characteristic terrazzo marble chips (slightly crisper gallery contrast)
+  for (let i = 0; i < 660; i++) {
+    const color = chipPalette[Math.floor(rand() * chipPalette.length)]
+    drawChip(rand() * size, rand() * size, 4.5 + rand() * 9.0, color, 0.56 + rand() * 0.34)
+  }
+
+  // Sparse larger statement pebbles
+  for (let i = 0; i < 120; i++) {
+    const color = chipPalette[Math.floor(rand() * (chipPalette.length - 1))]
+    drawChip(rand() * size, rand() * size, 9.5 + rand() * 11.5, color, 0.38 + rand() * 0.28)
+  }
+
+  ctx.globalAlpha = 1
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.anisotropy = 8
+  return tex
+}
+
+/**
+ * Generates crisp subtle canvas weave bump texture so oil paintings
+ * catch realistic museum grazing light.
+ */
+export function createCanvasBumpTexture(): THREE.CanvasTexture {
+  const size = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')!
+  const rand = mulberry32(991)
+
+  ctx.fillStyle = '#808080'
+  ctx.fillRect(0, 0, size, size)
+
+  // Fine linen cross-hatch
+  for (let y = 0; y < size; y += 3) {
+    const v = 114 + Math.floor(rand() * 24)
+    ctx.fillStyle = `rgb(${v},${v},${v})`
+    ctx.fillRect(0, y, size, 1)
+  }
+  for (let x = 0; x < size; x += 3) {
+    const v = 116 + Math.floor(rand() * 26)
+    ctx.fillStyle = `rgba(${v},${v},${v},0.48)`
+    ctx.fillRect(x, 0, 1, size)
+  }
+
+  // Subtle impasto brushstroke ridges
+  for (let i = 0; i < 160; i++) {
+    const x = rand() * size
+    const y = rand() * size
+    const w = 14 + rand() * 44
+    const h = 3 + rand() * 8
+    const ang = (rand() - 0.5) * 1.4
+    const bright = rand() > 0.5
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(ang)
+    ctx.fillStyle = bright ? 'rgba(205,205,205,0.14)' : 'rgba(65,65,65,0.12)'
+    ctx.fillRect(-w / 2, -h / 2, w, h)
+    ctx.restore()
+  }
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.repeat.set(3.2, 4.0)
+  return tex
+}
+
+/**
+ * Generates realistic wood-grain / brushed-brass PBR diffuse textures for live frame switching.
+ */
+export function createFrameTexture(frameId: FrameId): THREE.CanvasTexture {
+  const w = 512
+  const h = 128
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')!
+  const rand = mulberry32(frameId.charCodeAt(0) * 177 + 13)
+
+  if (frameId === 'brass') {
+    const grad = ctx.createLinearGradient(0, 0, 0, h)
+    grad.addColorStop(0, '#c9ab6b')
+    grad.addColorStop(0.45, '#b89655')
+    grad.addColorStop(1, '#d3b87a')
+    ctx.fillStyle = grad
+    ctx.fillRect(0, 0, w, h)
+    for (let y = 0; y < h; y += 1) {
+      const a = 0.04 + rand() * 0.07
+      ctx.fillStyle = rand() > 0.5 ? `rgba(255,244,210,${a})` : `rgba(82,62,25,${a})`
+      ctx.fillRect(0, y, w, 1)
+    }
+  } else if (frameId === 'black') {
+    ctx.fillStyle = '#22211f'
+    ctx.fillRect(0, 0, w, h)
+    for (let i = 0; i < 90; i++) {
+      const y = rand() * h
+      ctx.strokeStyle = rand() > 0.5 ? 'rgba(58,56,52,0.22)' : 'rgba(12,11,10,0.34)'
+      ctx.lineWidth = 0.8 + rand() * 1.4
+      ctx.beginPath()
+      ctx.moveTo(0, y)
+      ctx.bezierCurveTo(w * 0.3, y + (rand() - 0.5) * 4, w * 0.7, y + (rand() - 0.5) * 4, w, y)
+      ctx.stroke()
+    }
+  } else if (frameId === 'white') {
+    ctx.fillStyle = '#f2efe9'
+    ctx.fillRect(0, 0, w, h)
+    for (let i = 0; i < 70; i++) {
+      const y = rand() * h
+      ctx.strokeStyle = rand() > 0.5 ? 'rgba(255,255,255,0.45)' : 'rgba(218,213,204,0.25)'
+      ctx.lineWidth = 0.9 + rand() * 1.5
+      ctx.beginPath()
+      ctx.moveTo(0, y)
+      ctx.lineTo(w, y + (rand() - 0.5) * 2)
+      ctx.stroke()
+    }
+  } else if (frameId === 'walnut') {
+    ctx.fillStyle = '#5a3d29'
+    ctx.fillRect(0, 0, w, h)
+    for (let i = 0; i < 140; i++) {
+      const y = rand() * h
+      ctx.strokeStyle = rand() > 0.45 ? 'rgba(42,26,16,0.38)' : 'rgba(128,91,62,0.24)'
+      ctx.lineWidth = 0.9 + rand() * 2.4
+      ctx.beginPath()
+      ctx.moveTo(0, y)
+      ctx.bezierCurveTo(w * 0.33, y + (rand() - 0.5) * 8, w * 0.66, y + (rand() - 0.5) * 8, w, y + (rand() - 0.5) * 4)
+      ctx.stroke()
+    }
+  } else {
+    // Natural European white oak (default)
+    ctx.fillStyle = '#ae8055'
+    ctx.fillRect(0, 0, w, h)
+    for (let i = 0; i < 145; i++) {
+      const y = rand() * h
+      ctx.strokeStyle = rand() > 0.46 ? 'rgba(122,82,48,0.28)' : 'rgba(210,174,132,0.26)'
+      ctx.lineWidth = 0.8 + rand() * 2.1
+      ctx.beginPath()
+      ctx.moveTo(0, y)
+      ctx.bezierCurveTo(w * 0.32, y + (rand() - 0.5) * 7, w * 0.68, y + (rand() - 0.5) * 7, w, y + (rand() - 0.5) * 3)
+      ctx.stroke()
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.anisotropy = 4
+  return tex
+}
+
+/**
+ * Generates soft blurred contact + directional drop shadow texture behind each framed painting.
+ */
+export function createFrameShadowTexture(): THREE.CanvasTexture {
+  const size = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')!
+
+  ctx.clearRect(0, 0, size, size)
+
+  // Soft outer ambient shadow
+  ctx.save()
+  ctx.filter = 'blur(18px)'
+  ctx.fillStyle = 'rgba(28, 24, 20, 0.34)'
+  ctx.fillRect(36, 42, size - 72, size - 74)
+  ctx.restore()
+
+  // Tighter crisp inner contact shadow
+  ctx.save()
+  ctx.filter = 'blur(6px)'
+  ctx.fillStyle = 'rgba(24, 20, 16, 0.38)'
+  ctx.fillRect(42, 42, size - 84, size - 80)
+  ctx.restore()
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}
+
+/**
+ * Generates crisp museum wall-label plaque texture (title in Forum serif, artist in tracked Inter).
+ * Rendered transparently onto the plaster wall directly below each painting.
+ */
+export function createPlaqueTexture(title: string, artist: string): THREE.CanvasTexture {
+  const w = 1024
+  const h = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')!
+
+  ctx.clearRect(0, 0, w, h)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+
+  // Artwork title — delicate uppercase editorial serif
+  ctx.fillStyle = 'rgba(34, 32, 29, 0.88)'
+  ctx.font = '400 72px "Forum", "Cormorant Garamond", Georgia, serif'
+  ctx.fillText(title.toUpperCase(), w / 2, 98)
+
+  // Artist name — small tracked uppercase sans-serif
+  ctx.fillStyle = 'rgba(66, 62, 56, 0.72)'
+  ctx.font = '400 28px "Inter", -apple-system, BlinkMacSystemFont, sans-serif'
+  drawTrackedText(ctx, artist.toUpperCase(), w / 2, 166, 4.4)
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.anisotropy = 8
+  return tex
+}
+
+function drawTrackedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  centerX: number,
+  y: number,
+  tracking: number
+) {
+  const chars = text.split('')
+  const widths = chars.map((c) => ctx.measureText(c).width)
+  const totalWidth = widths.reduce((sum, cw) => sum + cw, 0) + tracking * (chars.length - 1)
+  let x = centerX - totalWidth / 2
+  ctx.textAlign = 'left'
+  for (let i = 0; i < chars.length; i++) {
+    ctx.fillText(chars[i], x, y)
+    x += widths[i] + tracking
+  }
+}
+
+/**
+ * Generates cool daylight skylight sky glass gradient texture with faint natural cloud softness.
+ */
+export function createSkylightTexture(): THREE.CanvasTexture {
+  const w = 512
+  const h = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')!
+  const rand = mulberry32(314)
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h)
+  grad.addColorStop(0, '#8cc5f0')
+  grad.addColorStop(0.5, '#6cb0e8')
+  grad.addColorStop(1, '#98cbf2')
+  ctx.fillStyle = grad
+  ctx.fillRect(0, 0, w, h)
+
+  // Wispy daylight clouds
+  for (let i = 0; i < 42; i++) {
+    const x = rand() * w
+    const y = rand() * h
+    const r = 45 + rand() * 115
+    const cg = ctx.createRadialGradient(x, y, 0, x, y, r)
+    cg.addColorStop(0, 'rgba(255, 255, 255, 0.48)')
+    cg.addColorStop(1, 'rgba(255, 255, 255, 0)')
+    ctx.fillStyle = cg
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.repeat.set(6, 1)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}

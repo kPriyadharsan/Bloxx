@@ -176,3 +176,9 @@ Create two Vercel projects connected to this repository:
 ## Tech Stack
 
 React 19 · Vite 8 (Rolldown) · TypeScript · Tailwind CSS 4 · Three.js · React Three Fiber · Drei · GSAP · IndexedDB · Oxlint
+
+---
+
+## License
+
+The source code is licensed under the [MIT License](LICENSE). The **Bloxx** name and logo are not covered for reuse.

@@ -76,7 +76,7 @@ export function BagDrawer({
         }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#1f1e1b]/12 px-7 py-6">
+        <div className="flex items-center justify-between border-b border-[#1f1e1b]/12 px-7 pb-5 pt-[max(1.25rem,env(safe-area-inset-top))] lg:py-6">
           <div className="flex items-center gap-3">
             <img
               src="/brand/logo.png"
@@ -132,10 +132,12 @@ export function BagDrawer({
                 <input
                   type="text"
                   required
+                  autoComplete="name"
+                  enterKeyHint="next"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Clara Lind"
-                  className="mt-2 w-full border-b border-[#1f1e1b]/30 bg-transparent py-2 text-[14px] text-[#1f1e1b] outline-none placeholder:text-[#9c968d] focus:border-[#1f1e1b]"
+                  className="mt-2 w-full border-b border-[#1f1e1b]/30 bg-transparent py-2.5 text-[16px] text-[#1f1e1b] outline-none placeholder:text-[#9c968d] focus:border-[#1f1e1b] lg:py-2 lg:text-[14px]"
                 />
               </label>
               <label className="block">
@@ -143,10 +145,13 @@ export function BagDrawer({
                 <input
                   type="email"
                   required
+                  autoComplete="email"
+                  inputMode="email"
+                  enterKeyHint="done"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="collector@example.com"
-                  className="mt-2 w-full border-b border-[#1f1e1b]/30 bg-transparent py-2 text-[14px] text-[#1f1e1b] outline-none placeholder:text-[#9c968d] focus:border-[#1f1e1b]"
+                  className="mt-2 w-full border-b border-[#1f1e1b]/30 bg-transparent py-2.5 text-[16px] text-[#1f1e1b] outline-none placeholder:text-[#9c968d] focus:border-[#1f1e1b] lg:py-2 lg:text-[14px]"
                 />
               </label>
               <button
@@ -259,7 +264,7 @@ export function BagDrawer({
 
         {/* Footer */}
         {items.length > 0 && checkoutStep !== 'confirmed' && (
-          <div className="border-t border-[#1f1e1b]/14 px-7 py-6">
+          <div className="border-t border-[#1f1e1b]/14 px-7 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-5 lg:py-6">
             <div className="mb-5 flex items-baseline justify-between">
               <span className="gallery-label text-[#5d5851]">Total</span>
               <span

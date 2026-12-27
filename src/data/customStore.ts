@@ -4,11 +4,11 @@ import type { Artwork, FrameId, SizeId } from './artworks'
  * Persistent client-side storage for Admin gallery curation (IndexedDB with graceful localStorage fallback).
  * Supports unlimited user-uploaded high-res painting data URLs without hitting the 5 MB localStorage ceiling.
  */
-const DB_NAME = 'rind-gallery-studio-v1'
+const DB_NAME = 'bloxx-gallery-studio-v1'
 const DB_VERSION = 1
 const STORE_NAME = 'state'
 const STATE_KEY = 'gallery-admin-state'
-const LS_FALLBACK_KEY = 'rind-gallery-admin-fallback-v1'
+const LS_FALLBACK_KEY = 'bloxx-gallery-admin-fallback-v1'
 
 export interface PersistedAdminState {
   /** User-uploaded / added custom artworks */

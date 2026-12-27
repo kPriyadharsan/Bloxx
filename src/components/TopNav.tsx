@@ -70,15 +70,15 @@ export function TopNav({
           onHome()
         }}
         className="pointer-events-auto flex cursor-pointer items-center gap-2.5 text-[#1f1e1b] transition-opacity duration-200 hover:opacity-75"
-        aria-label="RIND Gallery home"
+        aria-label="Bloxx Gallery home"
       >
         <img
           src="/brand/logo.png"
-          alt="RIND logo"
+          alt="Bloxx logo"
           className="h-7 w-7 shrink-0 object-contain drop-shadow-[0_2px_6px_rgba(31,30,27,0.18)] sm:h-8 sm:w-8"
         />
         <span className="font-display text-[24px] leading-none tracking-[0.04em] sm:text-[28px]">
-          RIND
+          Bloxx
         </span>
       </button>
 

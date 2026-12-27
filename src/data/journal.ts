@@ -20,7 +20,7 @@ export const JOURNAL_ESSAYS: JournalEssay[] = [
     accentColor: '#67c2c4',
     body: [
       'A straight corridor isolates each painting inside its own rectangular silence. Bend the wall gently on a twenty-meter radius and something stranger happens: light bouncing off cadmium yellow, seafoam teal, and blush rose begins overlapping in mid-air before it ever reaches the terrazzo floor.',
-      'When we planned the RIND exhibition hall, we removed baseboards, track glare, and heavy signage. What remained was matte lime plaster beneath angled north-facing skylights—a neutral bowl tuned specifically to catch the secondary bounce of thick impasto oil.',
+      'When we planned the Bloxx exhibition hall, we removed baseboards, track glare, and heavy signage. What remained was matte lime plaster beneath angled north-facing skylights—a neutral bowl tuned specifically to catch the secondary bounce of thick impasto oil.',
       'Every frame you switch on the wall changes that conversation subtly. Raw white oak warms the halo into honey; ebonized ash draws a razor border that makes bright citrus vibrate harder; unframed linen lets pigment spill uninterrupted straight onto the curve.',
     ],
   },
@@ -75,7 +75,7 @@ export const GALLERY_INFO = {
     { days: 'Sunday', time: '12:00 — 16:00' },
     { days: 'Monday', time: 'By private appointment' },
   ],
-  email: 'hello@rindgallery.example',
+  email: 'hello@bloxxgallery.example',
   phone: '+45 33 14 28 90',
   shippingNote: 'Archival prints ship flat or custom-crated worldwide within 4–7 business days. Every framed edition arrives wired and ready to hang.',
 }

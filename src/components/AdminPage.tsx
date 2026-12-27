@@ -189,7 +189,7 @@ export function AdminPage({
       artistCity: draft.artistCity.trim() || 'Studio',
       description:
         draft.description.trim() ||
-        'Original work hung live in the RIND exhibition circuit.',
+        'Original work hung live in the Bloxx exhibition circuit.',
       basePrice: Math.max(10, Number(draft.basePrice) || 88),
       year: Number(draft.year) || new Date().getFullYear(),
     }
@@ -221,7 +221,7 @@ export function AdminPage({
             <div className="flex items-center gap-2.5">
               <img
                 src="/brand/logo.png"
-                alt="RIND logo"
+                alt="Bloxx logo"
                 className="h-6 w-6 object-contain"
               />
               <p className="gallery-label text-[#5d5851]">Curator Studio · Admin Control</p>

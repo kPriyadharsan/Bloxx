@@ -49,7 +49,7 @@ export function BagDrawer({
 
   const handleCompleteOrder = (e: React.FormEvent) => {
     e.preventDefault()
-    const num = `RND-${Math.floor(10000 + Math.random() * 89999)}`
+    const num = `BLX-${Math.floor(10000 + Math.random() * 89999)}`
     setOrderRef(num)
     setCheckoutStep('confirmed')
     onClearBag()
@@ -80,7 +80,7 @@ export function BagDrawer({
           <div className="flex items-center gap-3">
             <img
               src="/brand/logo.png"
-              alt="RIND logo"
+              alt="Bloxx logo"
               className="h-7 w-7 object-contain"
             />
             <h2 className="font-display text-[30px] uppercase leading-none tracking-[0.02em] text-[#1f1e1b]">
@@ -123,7 +123,7 @@ export function BagDrawer({
               </button>
             </div>
           ) : checkoutStep === 'details' ? (
-            <form id="rind-checkout-form" onSubmit={handleCompleteOrder} className="space-y-5">
+            <form id="bloxx-checkout-form" onSubmit={handleCompleteOrder} className="space-y-5">
               <p className="text-[12.5px] leading-[1.55] text-[#5d5851]">
                 Complete this simulated reservation to preview the checkout experience. No card details are collected.
               </p>
@@ -286,7 +286,7 @@ export function BagDrawer({
               <button
                 key="bag-submit-btn"
                 type="submit"
-                form="rind-checkout-form"
+                form="bloxx-checkout-form"
                 className="h-[52px] w-full cursor-pointer border border-[#1f1e1b] bg-[#1f1e1b] text-[#fcfbf9] transition-opacity duration-200 hover:opacity-90"
               >
                 <span className="gallery-label">Place demo reservation</span>

@@ -31,7 +31,7 @@ export function InfoOverlays({ section, artworks, onSelectArtwork, onClose }: In
             city: a.artistCity || 'Guest Studio',
             born: a.year,
             studio: 'Guest submission',
-            bio: `Added to the RIND exhibition via Admin Control. Currently hanging live along the gallery loop.`,
+            bio: `Added to the Bloxx exhibition via Admin Control. Currently hanging live along the gallery loop.`,
             statement: a.description,
           },
         ])
@@ -52,10 +52,10 @@ export function InfoOverlays({ section, artworks, onSelectArtwork, onClose }: In
             <div className="flex items-center gap-2.5">
               <img
                 src="/brand/logo.png"
-                alt="RIND logo"
+                alt="Bloxx logo"
                 className="h-5 w-5 object-contain"
               />
-              <p className="gallery-label text-[#5d5851]">RIND Gallery</p>
+              <p className="gallery-label text-[#5d5851]">Bloxx Gallery</p>
             </div>
             <h1 className="mt-2 font-display text-[42px] uppercase leading-[0.95] tracking-[0.02em] text-[#1f1e1b] sm:text-[54px]">
               {section}

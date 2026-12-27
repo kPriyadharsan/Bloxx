@@ -34,7 +34,7 @@ import { AdminPage } from './components/AdminPage'
 import type { ArtworkDraft } from './components/AdminPage'
 import { LoadingOverlay } from './components/LoadingOverlay'
 
-const BAG_STORAGE_KEY = 'rind-gallery-bag-v1'
+const BAG_STORAGE_KEY = 'bloxx-gallery-bag-v1'
 
 function loadSavedBag(): BagItem[] {
   try {
@@ -702,10 +702,10 @@ export default function App() {
     <div className="flex h-full w-full flex-col items-center justify-center bg-[#f4f2ee] px-6 text-center">
       <img
         src="/brand/logo.png"
-        alt="RIND logo"
+        alt="Bloxx logo"
         className="mb-4 h-14 w-14 object-contain"
       />
-      <h1 className="font-display text-[36px] uppercase text-[#1f1e1b]">RIND Gallery</h1>
+      <h1 className="font-display text-[36px] uppercase text-[#1f1e1b]">Bloxx Gallery</h1>
       <p className="mt-3 max-w-md text-[14px] text-[#5d5851]">
         Interactive 3D rendering is unavailable on this device. Browse the exhibition list or manage works in Admin.
       </p>

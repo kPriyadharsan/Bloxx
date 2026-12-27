@@ -14,26 +14,28 @@ function mulberry32(seed: number) {
 }
 
 /**
- * Generates a high-resolution seamless warm museum terrazzo floor texture
+ * Generates a seamless warm museum terrazzo floor texture
  * matching soft speckled cream, terracotta, rose, sage, slate, and ochre chips.
+ * Scales texture dimensions cleanly (512 on mobile, 1024 on desktop).
  */
-export function createTerrazzoTexture(): THREE.CanvasTexture {
-  const size = 1024
+export function createTerrazzoTexture(size = 1024, anisotropy = 8): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
   const ctx = canvas.getContext('2d')!
   const rand = mulberry32(4207)
+  const scale = size / 1024
 
   // Luminous warm off-white mineral cement base
   ctx.fillStyle = '#ece9e3'
   ctx.fillRect(0, 0, size, size)
 
   // Subtle tonal stone wash
-  for (let i = 0; i < 180; i++) {
+  const washCount = Math.round(180 * Math.max(0.45, scale))
+  for (let i = 0; i < washCount; i++) {
     const x = rand() * size
     const y = rand() * size
-    const r = 24 + rand() * 88
+    const r = (24 + rand() * 88) * scale
     const grad = ctx.createRadialGradient(x, y, 0, x, y, r)
     const warm = rand() > 0.5
     grad.addColorStop(0, warm ? 'rgba(232, 224, 214, 0.14)' : 'rgba(246, 245, 242, 0.16)')
@@ -58,7 +60,7 @@ export function createTerrazzoTexture(): THREE.CanvasTexture {
     '#a3a09b', // subtle charcoal speck
   ]
 
-  // Helper draws chip wrapped seamlessly across edges
+  const margin = 40 * scale
   const drawChip = (cx: number, cy: number, radius: number, color: string, alpha: number) => {
     const sides = 4 + Math.floor(rand() * 4)
     const angles: number[] = []
@@ -78,7 +80,7 @@ export function createTerrazzoTexture(): THREE.CanvasTexture {
     ctx.globalAlpha = alpha
     ctx.fillStyle = color
     for (const [ox, oy] of offsets) {
-      if (cx + ox < -40 || cx + ox > size + 40 || cy + oy < -40 || cy + oy > size + 40) continue
+      if (cx + ox < -margin || cx + ox > size + margin || cy + oy < -margin || cy + oy > size + margin) continue
       ctx.beginPath()
       for (let s = 0; s < sides; s++) {
         const a = angles[s] + rot
@@ -93,21 +95,24 @@ export function createTerrazzoTexture(): THREE.CanvasTexture {
   }
 
   // Fine mineral grain specks
-  for (let i = 0; i < 1600; i++) {
+  const fineCount = Math.round(1600 * Math.max(0.42, scale))
+  for (let i = 0; i < fineCount; i++) {
     const color = chipPalette[Math.floor(rand() * chipPalette.length)]
-    drawChip(rand() * size, rand() * size, 1.5 + rand() * 3.5, color, 0.35 + rand() * 0.35)
+    drawChip(rand() * size, rand() * size, (1.5 + rand() * 3.5) * scale, color, 0.35 + rand() * 0.35)
   }
 
-  // Medium characteristic terrazzo marble chips (slightly crisper gallery contrast)
-  for (let i = 0; i < 660; i++) {
+  // Medium characteristic terrazzo marble chips
+  const medCount = Math.round(660 * Math.max(0.55, scale))
+  for (let i = 0; i < medCount; i++) {
     const color = chipPalette[Math.floor(rand() * chipPalette.length)]
-    drawChip(rand() * size, rand() * size, 4.5 + rand() * 9.0, color, 0.56 + rand() * 0.34)
+    drawChip(rand() * size, rand() * size, (4.5 + rand() * 9.0) * scale, color, 0.56 + rand() * 0.34)
   }
 
   // Sparse larger statement pebbles
-  for (let i = 0; i < 120; i++) {
+  const bigCount = Math.round(120 * Math.max(0.6, scale))
+  for (let i = 0; i < bigCount; i++) {
     const color = chipPalette[Math.floor(rand() * (chipPalette.length - 1))]
-    drawChip(rand() * size, rand() * size, 9.5 + rand() * 11.5, color, 0.38 + rand() * 0.28)
+    drawChip(rand() * size, rand() * size, (9.5 + rand() * 11.5) * scale, color, 0.38 + rand() * 0.28)
   }
 
   ctx.globalAlpha = 1
@@ -115,7 +120,7 @@ export function createTerrazzoTexture(): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping
   tex.wrapT = THREE.RepeatWrapping
   tex.colorSpace = THREE.SRGBColorSpace
-  tex.anisotropy = 8
+  tex.anisotropy = anisotropy
   return tex
 }
 
@@ -284,12 +289,37 @@ export function createFrameShadowTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates crisp museum wall-label plaque texture (title in Forum serif, artist in tracked Inter).
- * Rendered transparently onto the plaster wall directly below each painting.
+ * Shared plaque texture cache cuts VRAM ~12x around the 33-bay loop by reusing identical title/artist canvases.
  */
-export function createPlaqueTexture(title: string, artist: string): THREE.CanvasTexture {
-  const w = 1024
-  const h = 256
+const plaqueCache = new Map<string, THREE.CanvasTexture>()
+
+export function getSharedPlaqueTexture(
+  title: string,
+  artist: string,
+  width = 1024,
+  anisotropy = 8
+): THREE.CanvasTexture {
+  const key = `${title}::${artist}::${width}`
+  const existing = plaqueCache.get(key)
+  if (existing) return existing
+  const tex = createPlaqueTexture(title, artist, width, anisotropy)
+  plaqueCache.set(key, tex)
+  return tex
+}
+
+export function disposeSharedPlaqueCache(): void {
+  plaqueCache.forEach((t) => t.dispose())
+  plaqueCache.clear()
+}
+
+export function createPlaqueTexture(
+  title: string,
+  artist: string,
+  w = 1024,
+  anisotropy = 8
+): THREE.CanvasTexture {
+  const h = Math.round(w * 0.25)
+  const scale = w / 1024
   const canvas = document.createElement('canvas')
   canvas.width = w
   canvas.height = h
@@ -301,17 +331,17 @@ export function createPlaqueTexture(title: string, artist: string): THREE.Canvas
 
   // Artwork title — delicate uppercase editorial serif
   ctx.fillStyle = 'rgba(34, 32, 29, 0.88)'
-  ctx.font = '400 72px "Forum", "Cormorant Garamond", Georgia, serif'
-  ctx.fillText(title.toUpperCase(), w / 2, 98)
+  ctx.font = `400 ${Math.round(72 * scale)}px "Forum", "Cormorant Garamond", Georgia, serif`
+  ctx.fillText(title.toUpperCase(), w / 2, Math.round(98 * scale))
 
   // Artist name — small tracked uppercase sans-serif
   ctx.fillStyle = 'rgba(66, 62, 56, 0.72)'
-  ctx.font = '400 28px "Inter", -apple-system, BlinkMacSystemFont, sans-serif'
-  drawTrackedText(ctx, artist.toUpperCase(), w / 2, 166, 4.4)
+  ctx.font = `400 ${Math.round(28 * scale)}px "Inter", -apple-system, BlinkMacSystemFont, sans-serif`
+  drawTrackedText(ctx, artist.toUpperCase(), w / 2, Math.round(166 * scale), 4.4 * scale)
 
   const tex = new THREE.CanvasTexture(canvas)
   tex.colorSpace = THREE.SRGBColorSpace
-  tex.anisotropy = 8
+  tex.anisotropy = anisotropy
   return tex
 }
 

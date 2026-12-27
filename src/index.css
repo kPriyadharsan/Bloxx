@@ -82,11 +82,17 @@
   height: 36px;
   border-radius: 9999px;
   border: 1px solid rgba(31, 30, 27, 0.28);
-  background: rgba(251, 250, 248, 0.38);
-  backdrop-filter: blur(6px);
+  background: rgba(251, 250, 248, 0.84);
   color: #1f1e1b;
   transition: border-color 200ms ease, background-color 200ms ease, transform 180ms ease;
   cursor: pointer;
+}
+
+@media (min-width: 1024px) {
+  .gallery-circle-btn {
+    background: rgba(251, 250, 248, 0.45);
+    backdrop-filter: blur(6px);
+  }
 }
 
 .gallery-circle-btn:hover:not(:disabled) {
@@ -103,7 +109,11 @@
   cursor: default;
 }
 
-/* Custom minimal scrollbar for overlays & bag */
+/* Smooth momentum scrolling & overscroll isolation on mobile overlays */
+.gallery-scroll {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
 .gallery-scroll::-webkit-scrollbar {
   width: 5px;
 }

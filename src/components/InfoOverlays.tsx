@@ -43,7 +43,7 @@ export function InfoOverlays({ section, artworks, onSelectArtwork, onClose }: In
     <div
       role="region"
       aria-label={`${section} information`}
-      className="fixed inset-0 z-30 overflow-y-auto gallery-scroll bg-[#f4f2ee]/97 px-6 pb-20 pt-24 backdrop-blur-sm sm:px-10 md:px-14"
+      className="fixed inset-0 z-30 overflow-y-auto gallery-scroll bg-[#f4f2ee]/98 px-6 pb-20 pt-24 sm:px-10 md:px-14"
     >
       <div className="mx-auto max-w-[1180px]">
         {/* Section Header */}

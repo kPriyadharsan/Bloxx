@@ -58,7 +58,7 @@ export function TopNav({
     <header
       className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex items-center justify-between px-5 py-4 transition-colors duration-200 sm:px-7 sm:py-5 md:px-9 ${
         isOverlayPage
-          ? 'border-b border-[#1f1e1b]/10 bg-[#f4f2ee]/92 backdrop-blur-md'
+          ? 'border-b border-[#1f1e1b]/10 bg-[#f4f2ee]/96 lg:backdrop-blur-md'
           : ''
       }`}
     >
@@ -193,7 +193,7 @@ export function TopNav({
 
     {/* Minimal Mobile Navigation Sheet */}
     {menuOpen && (
-      <div className="fixed inset-x-0 top-0 z-35 border-b border-[#1f1e1b]/14 bg-[#f7f5f1]/96 px-6 pb-7 pt-20 backdrop-blur-md md:hidden">
+      <div className="fixed inset-x-0 top-0 z-35 border-b border-[#1f1e1b]/14 bg-[#f7f5f1]/98 px-6 pb-7 pt-20 md:hidden">
         <div className="flex flex-col items-start gap-5">
           {(['artists', 'framing', 'journal', 'visit', 'admin'] as NavSection[]).map((sec) => (
             <button

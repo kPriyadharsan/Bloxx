@@ -43,7 +43,7 @@ export function ListView({
     <div
       role="region"
       aria-label="Artwork catalog index"
-      className="fixed inset-0 z-30 overflow-y-auto gallery-scroll bg-[#f4f2ee]/96 px-6 pb-20 pt-24 backdrop-blur-sm sm:px-10 md:px-14"
+      className="fixed inset-0 z-30 overflow-y-auto gallery-scroll bg-[#f4f2ee]/98 px-6 pb-20 pt-24 sm:px-10 md:px-14"
     >
       <div className="mx-auto max-w-[1280px]">
         {/* Header Row */}

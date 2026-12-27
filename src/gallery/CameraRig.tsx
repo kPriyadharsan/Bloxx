@@ -1,36 +1,42 @@
 import { useEffect, useRef } from 'react'
+import type { MutableRefObject } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import gsap from 'gsap'
 import * as THREE from 'three'
 import { getSizeOption } from '../data/artworks'
 import type { SizeId } from '../data/artworks'
 import type { GalleryBayInstance } from './ArtworkFrame'
-import { getCorridorCameraPoseAtS, getFocusCameraPoseAtS, wrapS } from './curveMath'
+import {
+  getCorridorCameraPoseAtS,
+  getFocusCameraPoseAtS,
+  loopDelta,
+  sampleLoop,
+  wrapS,
+} from './curveMath'
 
 interface CameraRigProps {
   bays: GalleryBayInstance[]
-  /** Unbounded continuous loop distance target (-inf .. +inf) for infinite seamless walkthrough! */
   scrollSTarget: number
   focusedBayId: string | null
   artworkSizes: Record<string, SizeId>
   isModalOpen: boolean
-  onProgressS?: (smoothS: number) => void
+  isMobile: boolean
+  cameraSRef: MutableRefObject<number>
+  /** Fires ONLY when nearest bay index or zone name actually changes (zero per-frame React re-renders!) */
+  onActiveChange?: (bayIndex: number, zoneName: string) => void
 }
 
-/**
- * Infinite looping cinematic camera controller:
- * - Corridor mode: glides continuously forward OR backward around the 118 m closed asymmetric loop
- *   with zero dead-ends, zero teleport jumps, and subtle mouse parallax.
- * - Focus mode: executes a silky GSAP flight straight in front of any clicked painting on any straight,
- *   beveled, curved, or corner wall.
- */
+const UP = new THREE.Vector3(0, 1, 0)
+
 export function CameraRig({
   bays,
   scrollSTarget,
   focusedBayId,
   artworkSizes,
   isModalOpen,
-  onProgressS,
+  isMobile,
+  cameraSRef,
+  onActiveChange,
 }: CameraRigProps) {
   const { camera, size, get } = useThree()
   const smoothSRef = useRef(scrollSTarget)
@@ -42,10 +48,17 @@ export function CameraRig({
   const prevFocusedRef = useRef<string | null>(null)
   const tweenPosRef = useRef<gsap.core.Tween | null>(null)
   const tweenLookRef = useRef<gsap.core.Tween | null>(null)
+  const lastReportedBayRef = useRef<number>(-1)
+  const lastReportedZoneRef = useRef<string>('')
+
+  // Pre-allocated scratch vectors eliminate GC pauses on mobile phones
+  const fwdScratch = useRef(new THREE.Vector3())
+  const rightScratch = useRef(new THREE.Vector3())
+  const targetPosScratch = useRef(new THREE.Vector3())
+  const targetLookScratch = useRef(new THREE.Vector3())
 
   const aspect = size.width / Math.max(size.height, 1)
 
-  // Responsive FOV via Three store instance (cleanly avoids React Compiler hook-arg mutation lint!)
   useEffect(() => {
     const cam = get().camera as THREE.PerspectiveCamera
     const targetFov = aspect < 0.72 ? 56 : aspect < 1.05 ? 50 : 44
@@ -56,6 +69,7 @@ export function CameraRig({
   }, [aspect, get])
 
   useEffect(() => {
+    if (isMobile) return
     const handleMove = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse') return
       pointerRef.current.x = (e.clientX / window.innerWidth) * 2 - 1
@@ -63,7 +77,7 @@ export function CameraRig({
     }
     window.addEventListener('pointermove', handleMove, { passive: true })
     return () => window.removeEventListener('pointermove', handleMove)
-  }, [])
+  }, [isMobile])
 
   useEffect(() => {
     return () => {
@@ -72,14 +86,12 @@ export function CameraRig({
     }
   }, [])
 
-  // Estimate gentle wall-side gaze bias from the nearest bay to current wrapped loop coordinate s
   const getWallBiasAtS = (rawS: number) => {
-    const wrapped = wrapS(rawS)
     let bestBias = 1
     let bestDist = Infinity
-    for (const b of bays) {
-      let d = Math.abs(wrapped - b.s)
-      if (d > 50) d = Math.min(d, Math.abs(wrapped - b.s - 120), Math.abs(wrapped - b.s + 120))
+    for (let i = 0; i < bays.length; i++) {
+      const b = bays[i]
+      const d = Math.abs(loopDelta(rawS, b.s))
       if (d < bestDist) {
         bestDist = d
         bestBias = b.wall === 'right' ? 0.92 : -0.78
@@ -95,6 +107,7 @@ export function CameraRig({
     camera.position.copy(pose.position)
     lookAtRef.current.copy(pose.lookAt)
     camera.lookAt(lookAtRef.current)
+    cameraSRef.current = wrapS(scrollSTarget)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -115,6 +128,7 @@ export function CameraRig({
       if (!bay) return
       const scale = getSizeOption(artworkSizes[bay.artwork.id] ?? 'md').scale
       const targetPose = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, cam.fov)
+      cameraSRef.current = wrapS(bay.s)
 
       if (prefersReduced) {
         cam.position.copy(targetPose.position)
@@ -129,7 +143,7 @@ export function CameraRig({
         x: targetPose.position.x,
         y: targetPose.position.y,
         z: targetPose.position.z,
-        duration: 1.05,
+        duration: isMobile ? 0.85 : 1.05,
         ease: 'power3.inOut',
         onComplete: () => {
           isTransitioningRef.current = false
@@ -139,12 +153,13 @@ export function CameraRig({
         x: targetPose.lookAt.x,
         y: targetPose.lookAt.y,
         z: targetPose.lookAt.z,
-        duration: 1.05,
+        duration: isMobile ? 0.85 : 1.05,
         ease: 'power3.inOut',
       })
     } else {
       const targetPose = getCorridorCameraPoseAtS(scrollSTarget, getWallBiasAtS(scrollSTarget), aspect)
       smoothSRef.current = scrollSTarget
+      cameraSRef.current = wrapS(scrollSTarget)
 
       if (prefersReduced) {
         cam.position.copy(targetPose.position)
@@ -159,7 +174,7 @@ export function CameraRig({
         x: targetPose.position.x,
         y: targetPose.position.y,
         z: targetPose.position.z,
-        duration: 0.95,
+        duration: isMobile ? 0.8 : 0.95,
         ease: 'power3.inOut',
         onComplete: () => {
           isTransitioningRef.current = false
@@ -169,7 +184,7 @@ export function CameraRig({
         x: targetPose.lookAt.x,
         y: targetPose.lookAt.y,
         z: targetPose.lookAt.z,
-        duration: 0.95,
+        duration: isMobile ? 0.8 : 0.95,
         ease: 'power3.inOut',
       })
     }
@@ -180,11 +195,13 @@ export function CameraRig({
     const dt = Math.min(delta, 0.05)
     const cam = get().camera as THREE.PerspectiveCamera
 
-    const pxTarget = isModalOpen ? 0 : pointerRef.current.x
-    const pyTarget = isModalOpen ? 0 : pointerRef.current.y
-    const pDamp = 1 - Math.exp(-3.5 * dt)
-    smoothPointerRef.current.x = THREE.MathUtils.lerp(smoothPointerRef.current.x, pxTarget, pDamp)
-    smoothPointerRef.current.y = THREE.MathUtils.lerp(smoothPointerRef.current.y, pyTarget, pDamp)
+    if (!isMobile) {
+      const pxTarget = isModalOpen ? 0 : pointerRef.current.x
+      const pyTarget = isModalOpen ? 0 : pointerRef.current.y
+      const pDamp = 1 - Math.exp(-3.5 * dt)
+      smoothPointerRef.current.x = THREE.MathUtils.lerp(smoothPointerRef.current.x, pxTarget, pDamp)
+      smoothPointerRef.current.y = THREE.MathUtils.lerp(smoothPointerRef.current.y, pyTarget, pDamp)
+    }
 
     if (focusedBayId) {
       if (!isTransitioningRef.current) {
@@ -192,23 +209,23 @@ export function CameraRig({
         if (bay) {
           const scale = getSizeOption(artworkSizes[bay.artwork.id] ?? 'md').scale
           const goal = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, cam.fov)
-          const damp = 1 - Math.exp(-6.0 * dt)
-          const parX = smoothPointerRef.current.x * 0.06
-          const parY = -smoothPointerRef.current.y * 0.035
+          const damp = 1 - Math.exp(-6.5 * dt)
 
-          const rightOffset = goal.position
-            .clone()
-            .sub(goal.lookAt)
-            .cross(new THREE.Vector3(0, 1, 0))
-            .normalize()
+          if (isMobile) {
+            targetPosScratch.current.copy(goal.position)
+          } else {
+            rightScratch.current
+              .copy(goal.position)
+              .sub(goal.lookAt)
+              .cross(UP)
+              .normalize()
+            targetPosScratch.current
+              .copy(goal.position)
+              .addScaledVector(rightScratch.current, smoothPointerRef.current.x * 0.06)
+            targetPosScratch.current.y -= smoothPointerRef.current.y * 0.035
+          }
 
-          cam.position.lerp(
-            goal.position
-              .clone()
-              .addScaledVector(rightOffset, parX)
-              .add(new THREE.Vector3(0, parY, 0)),
-            damp
-          )
+          cam.position.lerp(targetPosScratch.current, damp)
           lookAtRef.current.lerp(goal.lookAt, damp)
         }
       }
@@ -221,29 +238,51 @@ export function CameraRig({
       return
     }
 
-    const damp = 1 - Math.exp(-6.2 * dt)
+    const damp = 1 - Math.exp(-(isMobile ? 8.2 : 6.4) * dt)
     smoothSRef.current = THREE.MathUtils.lerp(smoothSRef.current, scrollSTarget, damp)
-    onProgressS?.(smoothSRef.current)
+    const wrapped = wrapS(smoothSRef.current)
+    cameraSRef.current = wrapped
 
-    const pose = getCorridorCameraPoseAtS(
-      smoothSRef.current,
-      getWallBiasAtS(smoothSRef.current),
-      aspect
-    )
-    const forward = pose.lookAt.clone().sub(pose.position).normalize()
-    const right = forward.clone().cross(new THREE.Vector3(0, 1, 0)).normalize()
+    // Find nearest bay & zone inside useFrame, notify React ONLY when changed!
+    if (onActiveChange && bays.length > 0) {
+      let bestIdx = 0
+      let bestDist = Infinity
+      for (let i = 0; i < bays.length; i++) {
+        const d = Math.abs(loopDelta(wrapped, bays[i].s))
+        if (d < bestDist) {
+          bestDist = d
+          bestIdx = i
+        }
+      }
+      const zone = sampleLoop(wrapped).zoneName
+      if (bestIdx !== lastReportedBayRef.current || zone !== lastReportedZoneRef.current) {
+        lastReportedBayRef.current = bestIdx
+        lastReportedZoneRef.current = zone
+        onActiveChange(bestIdx, zone)
+      }
+    }
 
-    const px = smoothPointerRef.current.x * 0.16
-    const py = -smoothPointerRef.current.y * 0.06
+    const pose = getCorridorCameraPoseAtS(wrapped, getWallBiasAtS(wrapped), aspect)
+    if (isMobile) {
+      cam.position.lerp(pose.position, Math.min(1, damp * 1.45))
+      lookAtRef.current.lerp(pose.lookAt, Math.min(1, damp * 1.45))
+    } else {
+      fwdScratch.current.copy(pose.lookAt).sub(pose.position).normalize()
+      rightScratch.current.copy(fwdScratch.current).cross(UP).normalize()
+      const px = smoothPointerRef.current.x * 0.16
+      const py = -smoothPointerRef.current.y * 0.06
+      targetPosScratch.current
+        .copy(pose.position)
+        .addScaledVector(rightScratch.current, px)
+      targetPosScratch.current.y += py
+      targetLookScratch.current
+        .copy(pose.lookAt)
+        .addScaledVector(rightScratch.current, px * 0.35)
+      targetLookScratch.current.y += py * 0.4
+      cam.position.lerp(targetPosScratch.current, Math.min(1, damp * 1.45))
+      lookAtRef.current.lerp(targetLookScratch.current, Math.min(1, damp * 1.45))
+    }
 
-    cam.position.lerp(
-      pose.position.clone().addScaledVector(right, px).add(new THREE.Vector3(0, py, 0)),
-      Math.min(1, damp * 1.45)
-    )
-    lookAtRef.current.lerp(
-      pose.lookAt.clone().addScaledVector(right, px * 0.35).add(new THREE.Vector3(0, py * 0.4, 0)),
-      Math.min(1, damp * 1.45)
-    )
     cam.lookAt(lookAtRef.current)
   })
 

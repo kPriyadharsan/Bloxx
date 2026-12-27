@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame } from '@react-three/fiber'
 import type { ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import { getFrameOption, getSizeOption } from '../data/artworks'
 import type { Artwork, FrameId, SizeId, WallSide } from '../data/artworks'
 import { BASE_ART_HEIGHT, BASE_ART_WIDTH, getArtworkPlacementAtS } from './curveMath'
-import { createPlaqueTexture } from './textures'
+import { getSharedPlaqueTexture } from './textures'
 
 export interface GalleryBayInstance {
   bayId: string
@@ -22,6 +22,11 @@ interface ArtworkFrameProps {
   frameId: FrameId
   isFocused: boolean
   isActive: boolean
+  isMobile: boolean
+  enableShadows: boolean
+  enableBump: boolean
+  plaqueWidth: number
+  anisotropy: number
   texture: THREE.Texture | null
   canvasBump: THREE.Texture
   shadowTexture: THREE.Texture
@@ -30,12 +35,17 @@ interface ArtworkFrameProps {
   onHoverChange?: (bayId: string | null) => void
 }
 
-export function ArtworkFrame({
+function ArtworkFrameInner({
   bay,
   sizeId,
   frameId,
   isFocused,
   isActive,
+  isMobile,
+  enableShadows,
+  enableBump,
+  plaqueWidth,
+  anisotropy,
   texture,
   canvasBump,
   shadowTexture,
@@ -60,18 +70,14 @@ export function ArtworkFrame({
   const currentScale = useRef(sizeOpt.scale)
   const currentHoverZ = useRef(0)
 
+  // Shared plaque texture avoids allocating 33 duplicate canvases across the loop (~12x less VRAM!)
   const plaqueTexture = useMemo(
-    () => createPlaqueTexture(artwork.title, artwork.artist),
-    [artwork.title, artwork.artist]
+    () => getSharedPlaqueTexture(artwork.title, artwork.artist, plaqueWidth, anisotropy),
+    [artwork.title, artwork.artist, plaqueWidth, anisotropy]
   )
 
   useEffect(() => {
-    return () => {
-      plaqueTexture.dispose()
-    }
-  }, [plaqueTexture])
-
-  useEffect(() => {
+    if (isMobile) return
     if (hovered) {
       document.body.style.cursor = 'pointer'
       onHoverChange?.(bay.bayId)
@@ -81,14 +87,20 @@ export function ArtworkFrame({
     return () => {
       if (hovered) document.body.style.cursor = 'auto'
     }
-  }, [hovered, bay.bayId, onHoverChange])
+  }, [hovered, bay.bayId, onHoverChange, isMobile])
 
   useFrame((_, delta) => {
+    const targetS = sizeOpt.scale
+    const targetZ = !isMobile && hovered && !isFocused ? 0.036 : isFocused ? 0.015 : 0
+    const dS = Math.abs(currentScale.current - targetS)
+    const dZ = Math.abs(currentHoverZ.current - targetZ)
+    // Skip redundant scene-graph writes once settled (major mobile CPU win across 33 bays!)
+    if (dS < 0.0008 && dZ < 0.0004) return
+
     const dt = Math.min(delta, 0.05)
     const speed = 1 - Math.exp(-9.5 * dt)
 
-    currentScale.current = THREE.MathUtils.lerp(currentScale.current, sizeOpt.scale, speed)
-    const targetZ = hovered && !isFocused ? 0.036 : isFocused ? 0.015 : 0
+    currentScale.current = THREE.MathUtils.lerp(currentScale.current, targetS, speed)
     currentHoverZ.current = THREE.MathUtils.lerp(currentHoverZ.current, targetZ, speed)
 
     const s = currentScale.current
@@ -128,7 +140,7 @@ export function ArtworkFrame({
       position={[placement.position.x, placement.position.y, placement.position.z]}
       rotation={[0, placement.rotationY, 0]}
     >
-      {/* Soft cast drop shadow right on plaster wall surface */}
+      {/* Soft cast drop shadow right on plaster wall surface (replaces costly mobile real-time shadows) */}
       <mesh
         ref={shadowRef}
         position={[0.02, -0.058, -0.008]}
@@ -146,18 +158,31 @@ export function ArtworkFrame({
       {/* Scaled artwork + live frame assembly */}
       <group
         ref={artGroupRef}
+        scale={[sizeOpt.scale, sizeOpt.scale, 1]}
         onClick={handleClick}
-        onPointerOver={(e) => {
-          e.stopPropagation()
-          setHovered(true)
-        }}
-        onPointerOut={(e) => {
-          e.stopPropagation()
-          setHovered(false)
-        }}
+        onPointerOver={
+          isMobile
+            ? undefined
+            : (e) => {
+                e.stopPropagation()
+                setHovered(true)
+              }
+        }
+        onPointerOut={
+          isMobile
+            ? undefined
+            : (e) => {
+                e.stopPropagation()
+                setHovered(false)
+              }
+        }
       >
-        {/* Stretched canvas backing box (visible deep wrapped edge when unframed) */}
-        <mesh position={[0, 0, canvasZ * 0.5 - 0.006]} castShadow receiveShadow>
+        {/* Stretched canvas backing box */}
+        <mesh
+          position={[0, 0, canvasZ * 0.5 - 0.006]}
+          castShadow={enableShadows}
+          receiveShadow={enableShadows}
+        >
           <boxGeometry args={[w, h, canvasZ]} />
           <meshStandardMaterial
             color={isFrameless ? artwork.spillColor : '#ddd8cf'}
@@ -166,14 +191,14 @@ export function ArtworkFrame({
           />
         </mesh>
 
-        {/* Primary painting surface — keyed on texture UUID so async uploads & built-ins bind USE_MAP immediately */}
-        <mesh position={[0, 0, canvasZ + 0.002]} receiveShadow>
+        {/* Primary painting surface — keyed on texture UUID so async textures bind immediately */}
+        <mesh position={[0, 0, canvasZ + 0.002]} receiveShadow={enableShadows}>
           <planeGeometry args={[w, h]} />
           <meshStandardMaterial
             key={texture ? texture.uuid : 'placeholder'}
             map={texture ?? undefined}
             color={texture ? '#ffffff' : artwork.spillColor}
-            bumpMap={canvasBump}
+            bumpMap={enableBump ? canvasBump : undefined}
             bumpScale={0.014}
             roughness={0.62}
             metalness={0.02}
@@ -183,7 +208,11 @@ export function ArtworkFrame({
         {/* Architectural beveled 4-sided molding frame */}
         {!isFrameless && (
           <group>
-            <mesh position={[0, h / 2 + m / 2, d / 2 - 0.004]} castShadow receiveShadow>
+            <mesh
+              position={[0, h / 2 + m / 2, d / 2 - 0.004]}
+              castShadow={enableShadows}
+              receiveShadow={enableShadows}
+            >
               <boxGeometry args={[w + m * 2, m, d]} />
               <meshStandardMaterial
                 map={frameTex}
@@ -192,7 +221,11 @@ export function ArtworkFrame({
                 envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
               />
             </mesh>
-            <mesh position={[0, -(h / 2 + m / 2), d / 2 - 0.004]} castShadow receiveShadow>
+            <mesh
+              position={[0, -(h / 2 + m / 2), d / 2 - 0.004]}
+              castShadow={enableShadows}
+              receiveShadow={enableShadows}
+            >
               <boxGeometry args={[w + m * 2, m, d]} />
               <meshStandardMaterial
                 map={frameTex}
@@ -201,7 +234,11 @@ export function ArtworkFrame({
                 envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
               />
             </mesh>
-            <mesh position={[-(w / 2 + m / 2), 0, d / 2 - 0.004]} castShadow receiveShadow>
+            <mesh
+              position={[-(w / 2 + m / 2), 0, d / 2 - 0.004]}
+              castShadow={enableShadows}
+              receiveShadow={enableShadows}
+            >
               <boxGeometry args={[m, h, d]} />
               <meshStandardMaterial
                 map={frameTex}
@@ -210,7 +247,11 @@ export function ArtworkFrame({
                 envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
               />
             </mesh>
-            <mesh position={[w / 2 + m / 2, 0, d / 2 - 0.004]} castShadow receiveShadow>
+            <mesh
+              position={[w / 2 + m / 2, 0, d / 2 - 0.004]}
+              castShadow={enableShadows}
+              receiveShadow={enableShadows}
+            >
               <boxGeometry args={[m, h, d]} />
               <meshStandardMaterial
                 map={frameTex}
@@ -219,7 +260,7 @@ export function ArtworkFrame({
                 envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
               />
             </mesh>
-            {/* Subtle dark inner rabbet shadow lip */}
+            {/* Inner rabbet shadow lip */}
             <mesh position={[0, h / 2 - 0.005, canvasZ + 0.004]}>
               <planeGeometry args={[w, 0.016]} />
               <meshBasicMaterial color="#191614" transparent opacity={0.28} depthWrite={false} />
@@ -253,3 +294,5 @@ export function ArtworkFrame({
     </group>
   )
 }
+
+export const ArtworkFrame = memo(ArtworkFrameInner)

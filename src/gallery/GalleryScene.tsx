@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef } from 'react'
+import type { MutableRefObject } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { Environment, Lightformer } from '@react-three/drei'
 import * as THREE from 'three'
 import { FRAME_OPTIONS, getSizeOption } from '../data/artworks'
 import type { FrameId, SizeId } from '../data/artworks'
+import type { RenderProfile } from './perf'
 import {
   ART_CENTER_Y,
   BASE_ART_HEIGHT,
@@ -26,11 +28,12 @@ import {
   createFrameTexture,
   createSkylightTexture,
   createTerrazzoTexture,
+  disposeSharedPlaqueCache,
 } from './textures'
 import { ArtworkFrame } from './ArtworkFrame'
 import type { GalleryBayInstance } from './ArtworkFrame'
 
-// Shader selects the nearest N bays dynamically every frame so UNLIMITED custom user artworks glow at 60 FPS!
+// Max GLSL uniform array slots (desktop fills up to 12/14, mobile runs lightweight 6/6 loop!)
 const MAX_WALL_SLOTS = 12
 const MAX_FLOOR_SLOTS = 14
 
@@ -74,7 +77,6 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
     // True LINEAR albedo for warm museum lime plaster (#f3f1ec after ACES + sRGB)
     vec3 baseWhite = vec3(0.84, 0.828, 0.806);
 
-    // Cool cerulean skylight wash grazing upper gallery wall
     float topGrad = smoothstep(2.6, uWallHeight, vUv.y);
     float bayWave = 0.5 + 0.5 * sin(vUv.x * 1.45 + 0.3);
     vec3 skyWash = vec3(0.56, 0.74, 0.94);
@@ -90,7 +92,6 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
       float hh = uArtBaseH * 0.5 * s;
       float focus = uArtFocus[i];
 
-      // Seamless wrapped signed distance around the closed looping wall perimeter!
       float dx = vUv.x - uArtU[i];
       dx = dx - uWallLen * floor((dx + uWallLen * 0.5) / uWallLen);
       vec2 d = vec2(dx, vUv.y - uArtCenterY);
@@ -166,22 +167,19 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uArtFloorColor[${MAX_FLOOR_SLOTS}];
 
   void main() {
-    // Seamless world-space terrazzo tiling prevents stretching around sharp corners & curves!
     vec2 tileUv = vWorldPos.xz * 0.285;
     vec3 terrazzo = texture2D(uTerrazzoMap, tileUv).rgb;
 
-    float across = vUv.y / uWidth; // 0 = inner wall, 1 = outer wall
+    float across = vUv.y / uWidth;
     float centerLight = exp(-pow((across - 0.5) * 2.1, 2.0));
     float skylightBay = 0.5 + 0.5 * sin(vWorldPos.x * 0.42 + vWorldPos.z * 0.35);
 
     vec3 floorColor = terrazzo * mix(vec3(0.84, 0.825, 0.805), vec3(0.93, 0.955, 0.98), centerLight * (0.58 + 0.30 * skylightBay));
 
-    // Subtle crisp travertine/terrazzo perimeter framing inlay bands near both walls
     float distEdge = min(vUv.y, uWidth - vUv.y);
     float inlay = smoothstep(0.025, 0.0, abs(distEdge - 0.44));
     floorColor = mix(floorColor, vec3(0.75, 0.725, 0.69), inlay * 0.55);
 
-    // Accumulate world-space reflected color pools cleanly around straightaways, corners & bevels!
     vec3 reflAccum = vec3(0.0);
     float reflWeight = 0.0;
 
@@ -212,11 +210,9 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
       floorColor = mix(floorColor, avgRefl * 0.94 + vec3(0.06), blend * 0.78);
     }
 
-    // Wall-cove ambient occlusion darkening along both perimeter edges
     float coveAO = smoothstep(0.0, 0.52, distEdge);
     floorColor *= mix(0.76, 1.0, coveAO);
 
-    // Subtle satin stone Fresnel sheen reflecting overhead blue skylights
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
     float fresnel = pow(1.0 - max(viewDir.y, 0.0), 3.0);
     vec3 skyReflect = vec3(0.70, 0.83, 0.96);
@@ -232,7 +228,8 @@ interface GallerySceneProps {
   bays: GalleryBayInstance[]
   activeBayIndex: number
   focusedBayId: string | null
-  cameraS: number
+  cameraSRef: MutableRefObject<number>
+  perf: RenderProfile
   artworkSizes: Record<string, SizeId>
   artworkFrames: Record<string, FrameId>
   textures: Record<string, THREE.Texture>
@@ -245,7 +242,8 @@ export function GalleryScene({
   bays,
   activeBayIndex,
   focusedBayId,
-  cameraS,
+  cameraSRef,
+  perf,
   artworkSizes,
   artworkFrames,
   textures,
@@ -253,7 +251,6 @@ export function GalleryScene({
   onHoverBay,
   onBackgroundClick,
 }: GallerySceneProps) {
-  // Precompute wallU & world XZ/normal metadata once per bay set
   const bayMeta = useMemo(() => {
     return bays.map((b) => {
       const p = getArtworkPlacementAtS(b.s, b.wall)
@@ -272,18 +269,16 @@ export function GalleryScene({
   const rightMeta = useMemo(() => bayMeta.filter((m) => m.bay.wall === 'right'), [bayMeta])
   const leftMeta = useMemo(() => bayMeta.filter((m) => m.bay.wall === 'left'), [bayMeta])
 
-  // Build watertight closed-loop geometries (320 segments give crisp straights AND silky curved corners!)
+  // Lower segment count on mobile (156–196 vs 320) keeps corners silky while cutting vertex cost ~40%
   const geometries = useMemo(() => {
-    const SEG = 320
+    const SEG = perf.loopSegments
     const outerWall = createLoopWallGeometry(HALF_WIDTH, WALL_HEIGHT, 0, SEG, true)
     const innerWall = createLoopWallGeometry(-HALF_WIDTH, WALL_HEIGHT, 0, SEG, false)
     const floor = createLoopRibbonGeometry(-HALF_WIDTH, HALF_WIDTH, 0, SEG, true)
 
-    // Subtle crisp low recessed skirting plinth following perimeter edges
     const outerBase = createLoopWallGeometry(HALF_WIDTH - 0.015, 0.09, 0, SEG, true)
     const innerBase = createLoopWallGeometry(-(HALF_WIDTH - 0.015), 0.09, 0, SEG, false)
 
-    // Recessed skylight ceiling soffits framing a wide central daylight channel
     const soffitLeft = createLoopRibbonGeometry(-HALF_WIDTH, -2.1, WALL_HEIGHT, SEG, false)
     const soffitRight = createLoopRibbonGeometry(2.1, HALF_WIDTH, WALL_HEIGHT, SEG, false)
     const skylightGlass = createLoopRibbonGeometry(-2.45, 2.45, WALL_HEIGHT + 0.56, SEG, false)
@@ -302,12 +297,12 @@ export function GalleryScene({
       cofferLeft,
       cofferRight,
     }
-  }, [])
+  }, [perf.loopSegments])
 
   const ceilingBeams = useMemo(() => buildCeilingBeams(), [])
 
   const procedural = useMemo(() => {
-    const terrazzo = createTerrazzoTexture()
+    const terrazzo = createTerrazzoTexture(perf.terrazzoSize, perf.anisotropy)
     const canvasBump = createCanvasBumpTexture()
     const shadow = createFrameShadowTexture()
     const skylight = createSkylightTexture()
@@ -321,7 +316,7 @@ export function GalleryScene({
       none: createFrameTexture('oak'),
     }
     return { terrazzo, canvasBump, shadow, skylight, frames }
-  }, [])
+  }, [perf.terrazzoSize, perf.anisotropy])
 
   const createWallMaterial = (wallLen: number) =>
     new THREE.ShaderMaterial({
@@ -365,9 +360,23 @@ export function GalleryScene({
     [procedural.terrazzo]
   )
 
-  // Smooth per-bay focus & scale animation maps (supports arbitrary dynamic bay counts!)
+  // Pre-allocated uniform slot indices avoid creating & sorting 3 new arrays every frame!
   const focusMapRef = useRef<Map<string, number>>(new Map())
   const scaleMapRef = useRef<Map<string, number>>(new Map())
+  const rightOrderRef = useRef<number[]>([])
+  const leftOrderRef = useRef<number[]>([])
+  const floorOrderRef = useRef<number[]>([])
+  const lastSortSRef = useRef<number>(NaN)
+  const lastSortFocusRef = useRef<string | null>(null)
+  const distScratchRef = useRef<number[]>([])
+
+  // Re-initialize index buffers whenever bay list changes
+  useEffect(() => {
+    rightOrderRef.current = rightMeta.map((_, i) => i)
+    leftOrderRef.current = leftMeta.map((_, i) => i)
+    floorOrderRef.current = bayMeta.map((_, i) => i)
+    lastSortSRef.current = NaN
+  }, [rightMeta, leftMeta, bayMeta])
 
   useEffect(() => {
     return () => {
@@ -377,40 +386,77 @@ export function GalleryScene({
       procedural.shadow.dispose()
       procedural.skylight.dispose()
       FRAME_OPTIONS.forEach((f) => procedural.frames[f.id]?.dispose())
+      disposeSharedPlaqueCache()
       outerWallMaterial.dispose()
       innerWallMaterial.dispose()
       floorMaterial.dispose()
     }
   }, [geometries, procedural, outerWallMaterial, innerWallMaterial, floorMaterial])
 
+  const maxWallCount = Math.min(perf.wallSlots, MAX_WALL_SLOTS)
+  const maxFloorCount = Math.min(perf.floorSlots, MAX_FLOOR_SLOTS)
+
+  const sortIndicesByDistance = (
+    indices: number[],
+    metaList: typeof bayMeta,
+    refS: number
+  ) => {
+    const dists = distScratchRef.current
+    if (dists.length < metaList.length) dists.length = metaList.length
+    for (let i = 0; i < metaList.length; i++) {
+      dists[i] = Math.abs(loopDelta(refS, metaList[i].bay.s))
+    }
+    indices.sort((a, b) => dists[a] - dists[b])
+  }
+
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05)
     const speed = 1 - Math.exp(-5.5 * dt)
     const activeBayId = bays[activeBayIndex]?.bayId
 
-    for (const m of bayMeta) {
+    for (let i = 0; i < bayMeta.length; i++) {
+      const m = bayMeta[i]
       const id = m.bay.bayId
       const targetFocus = focusedBayId === id ? 1.0 : activeBayId === id ? 0.35 : 0.0
       const targetScale = getSizeOption(artworkSizes[m.bay.artwork.id] ?? 'md').scale
       const curF = focusMapRef.current.get(id) ?? targetFocus
       const curS = scaleMapRef.current.get(id) ?? targetScale
-      focusMapRef.current.set(id, THREE.MathUtils.lerp(curF, targetFocus, speed))
-      scaleMapRef.current.set(id, THREE.MathUtils.lerp(curS, targetScale, speed))
+      if (Math.abs(curF - targetFocus) > 0.001) {
+        focusMapRef.current.set(id, THREE.MathUtils.lerp(curF, targetFocus, speed))
+      } else {
+        focusMapRef.current.set(id, targetFocus)
+      }
+      if (Math.abs(curS - targetScale) > 0.001) {
+        scaleMapRef.current.set(id, THREE.MathUtils.lerp(curS, targetScale, speed))
+      } else {
+        scaleMapRef.current.set(id, targetScale)
+      }
     }
 
-    // Bind nearest 12 right-wall & left-wall artworks around the current wrapped camera loop position
     const refS = focusedBayId
-      ? bays.find((b) => b.bayId === focusedBayId)?.s ?? cameraS
-      : cameraS
+      ? bays.find((b) => b.bayId === focusedBayId)?.s ?? cameraSRef.current
+      : cameraSRef.current
 
-    const updateWall = (metaList: typeof rightMeta, mat: THREE.ShaderMaterial) => {
-      const sorted = [...metaList].sort(
-        (a, b) => Math.abs(loopDelta(refS, a.bay.s)) - Math.abs(loopDelta(refS, b.bay.s))
-      )
-      const count = Math.min(sorted.length, MAX_WALL_SLOTS)
+    // Only re-sort nearest artworks when camera moves > 0.45 m or focus changes (eliminates GC stutter!)
+    const moved = Number.isNaN(lastSortSRef.current) || Math.abs(loopDelta(lastSortSRef.current, refS)) > 0.45
+    if (moved || lastSortFocusRef.current !== focusedBayId) {
+      lastSortSRef.current = refS
+      lastSortFocusRef.current = focusedBayId
+      sortIndicesByDistance(rightOrderRef.current, rightMeta, refS)
+      sortIndicesByDistance(leftOrderRef.current, leftMeta, refS)
+      sortIndicesByDistance(floorOrderRef.current, bayMeta, refS)
+    }
+
+    const writeWall = (
+      indices: number[],
+      metaList: typeof rightMeta,
+      mat: THREE.ShaderMaterial
+    ) => {
+      const count = Math.min(indices.length, maxWallCount)
       mat.uniforms.uArtCount.value = count
       for (let i = 0; i < count; i++) {
-        const m = sorted[i]
+        const m = metaList[indices[i]]
+        if (!m) continue
         mat.uniforms.uArtU.value[i] = m.wallU
         mat.uniforms.uArtScale.value[i] = scaleMapRef.current.get(m.bay.bayId) ?? 1.0
         mat.uniforms.uArtFocus.value[i] = focusMapRef.current.get(m.bay.bayId) ?? 0.0
@@ -419,17 +465,14 @@ export function GalleryScene({
       }
     }
 
-    updateWall(rightMeta, outerWallMaterial)
-    updateWall(leftMeta, innerWallMaterial)
+    writeWall(rightOrderRef.current, rightMeta, outerWallMaterial)
+    writeWall(leftOrderRef.current, leftMeta, innerWallMaterial)
 
-    // Bind nearest 14 bays on either wall for seamless terrazzo color spill around corners & seams
-    const floorSorted = [...bayMeta].sort(
-      (a, b) => Math.abs(loopDelta(refS, a.bay.s)) - Math.abs(loopDelta(refS, b.bay.s))
-    )
-    const fCount = Math.min(floorSorted.length, MAX_FLOOR_SLOTS)
+    const fCount = Math.min(floorOrderRef.current.length, maxFloorCount)
     floorMaterial.uniforms.uArtCount.value = fCount
     for (let i = 0; i < fCount; i++) {
-      const m = floorSorted[i]
+      const m = bayMeta[floorOrderRef.current[i]]
+      if (!m) continue
       floorMaterial.uniforms.uArtPosXZ.value[i].copy(m.posXZ)
       floorMaterial.uniforms.uArtNormalXZ.value[i].copy(m.normalXZ)
       floorMaterial.uniforms.uArtFocus.value[i] = focusMapRef.current.get(m.bay.bayId) ?? 0.0
@@ -450,7 +493,7 @@ export function GalleryScene({
         position={[12, 22, 8]}
         intensity={0.95}
         color="#fffbf3"
-        castShadow
+        castShadow={perf.enableShadows}
         shadow-mapSize-width={1024}
         shadow-mapSize-height={1024}
         shadow-camera-near={1}
@@ -462,7 +505,7 @@ export function GalleryScene({
         shadow-bias={-0.0005}
       />
 
-      <Environment resolution={128} frames={1} environmentIntensity={0.62}>
+      <Environment resolution={perf.envResolution} frames={1} environmentIntensity={0.62}>
         <Lightformer
           form="rect"
           intensity={2.1}
@@ -489,11 +532,10 @@ export function GalleryScene({
         />
       </Environment>
 
-      {/* Closed Looping Gallery Walls with seamless wrap-around color spill shaders */}
+      {/* Closed Looping Gallery Walls */}
       <mesh geometry={geometries.outerWall} material={outerWallMaterial} onClick={onBackgroundClick} />
       <mesh geometry={geometries.innerWall} material={innerWallMaterial} onClick={onBackgroundClick} />
 
-      {/* Subtle architectural baseboard reveal plinths */}
       <mesh geometry={geometries.outerBase}>
         <meshStandardMaterial color="#e8e5df" roughness={0.85} />
       </mesh>
@@ -501,10 +543,10 @@ export function GalleryScene({
         <meshStandardMaterial color="#e8e5df" roughness={0.85} />
       </mesh>
 
-      {/* Seamless Closed-Loop Terrazzo Floor with world-space color spill & perimeter framing inlay */}
+      {/* Seamless Closed-Loop Terrazzo Floor */}
       <mesh geometry={geometries.floor} material={floorMaterial} onClick={onBackgroundClick} />
 
-      {/* Skylight Architecture: Luminous white soffits, blue sky glass & zone-varied ribs/beams */}
+      {/* Skylight Architecture */}
       <mesh geometry={geometries.soffitLeft}>
         <meshStandardMaterial color="#f6f4f0" emissive="#ebe8e2" emissiveIntensity={0.42} roughness={0.92} />
       </mesh>
@@ -532,14 +574,13 @@ export function GalleryScene({
         </mesh>
       ))}
 
-      {/* Distinct architectural pilasters & recessed shadow-reveal seams marking every corner/straightaway edge */}
+      {/* Corner & edge vertical pilasters */}
       {WALL_TRANSITIONS.map((tr, i) => {
         const outerPos = tr.position.clone().addScaledVector(tr.right, HALF_WIDTH - 0.05)
         const innerPos = tr.position.clone().addScaledVector(tr.right, -(HALF_WIDTH - 0.05))
         const isCornerEntry = tr.style === 'corner'
         return (
           <group key={`edge-${i}`}>
-            {/* Outer wall vertical architectural pilaster edge */}
             <mesh
               position={[outerPos.x, WALL_HEIGHT / 2, outerPos.z]}
               rotation={[0, tr.rotationY, 0]}
@@ -547,7 +588,6 @@ export function GalleryScene({
               <boxGeometry args={[isCornerEntry ? 0.14 : 0.1, WALL_HEIGHT, isCornerEntry ? 0.22 : 0.16]} />
               <meshStandardMaterial color="#f4f2ee" emissive="#ece9e3" emissiveIntensity={0.22} roughness={0.86} />
             </mesh>
-            {/* Slim dark shadow-reveal groove beside pilaster */}
             <mesh
               position={[outerPos.x - tr.right.x * 0.06, WALL_HEIGHT / 2, outerPos.z - tr.right.z * 0.06]}
               rotation={[0, tr.rotationY, 0]}
@@ -555,8 +595,6 @@ export function GalleryScene({
               <boxGeometry args={[0.025, WALL_HEIGHT, 0.02]} />
               <meshBasicMaterial color="#cbc6bd" />
             </mesh>
-
-            {/* Inner wall vertical corner fin */}
             <mesh
               position={[innerPos.x, WALL_HEIGHT / 2, innerPos.z]}
               rotation={[0, tr.rotationY, 0]}
@@ -568,7 +606,7 @@ export function GalleryScene({
         )
       })}
 
-      {/* All Framed 3D Paintings around the infinite loop */}
+      {/* Memoized 3D painting frames around the loop */}
       {bays.map((bay) => (
         <ArtworkFrame
           key={bay.bayId}
@@ -577,6 +615,11 @@ export function GalleryScene({
           frameId={artworkFrames[bay.artwork.id] ?? bay.artwork.defaultFrame ?? 'oak'}
           isFocused={focusedBayId === bay.bayId}
           isActive={activeBayId === bay.bayId}
+          isMobile={perf.isMobile}
+          enableShadows={perf.enableShadows}
+          enableBump={perf.enableBump}
+          plaqueWidth={perf.plaqueWidth}
+          anisotropy={perf.anisotropy}
           texture={textures[bay.artwork.id] ?? null}
           canvasBump={procedural.canvasBump}
           shadowTexture={procedural.shadow}

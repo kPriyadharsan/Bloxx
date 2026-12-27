@@ -45,7 +45,7 @@ export function DetailPanel({
       }`}
     >
       <div
-        className={`max-h-[48vh] w-full overflow-y-auto gallery-scroll border-t border-[#1f1e1b]/10 bg-[#f7f5f1]/92 px-6 pb-5 pt-4 backdrop-blur-md lg:max-h-none lg:overflow-visible lg:border-t-0 lg:bg-transparent lg:px-0 lg:py-0 lg:backdrop-blur-none ${
+        className={`max-h-[48vh] w-full overflow-y-auto gallery-scroll border-t border-[#1f1e1b]/10 bg-[#f7f5f1]/96 px-6 pb-5 pt-4 lg:max-h-none lg:overflow-visible lg:border-t-0 lg:bg-transparent lg:px-0 lg:py-0 ${
           visible ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
       >

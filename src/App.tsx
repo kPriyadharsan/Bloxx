@@ -21,6 +21,7 @@ import {
 } from './gallery/curveMath'
 import { GalleryScene } from './gallery/GalleryScene'
 import { CameraRig } from './gallery/CameraRig'
+import { detectRenderProfile } from './gallery/perf'
 import type { GalleryBayInstance } from './gallery/ArtworkFrame'
 import { TopNav } from './components/TopNav'
 import type { NavSection } from './components/TopNav'
@@ -90,11 +91,16 @@ export default function App() {
   const [adminState, setAdminState] = useState<PersistedAdminState>(EMPTY_ADMIN_STATE)
   const [adminLoaded, setAdminLoaded] = useState(false)
 
+  // Deterministic GPU/CPU profile tuned for lag-free mobile rendering
+  const perf = useMemo(() => detectRenderProfile(), [])
+
   // Unbounded continuous loop scroll coordinate (-inf .. +inf) — loops infinitely forever!
   const [scrollSTarget, setScrollSTarget] = useState<number>(HERO_START_S)
   const [activeBayIndex, setActiveBayIndex] = useState<number>(0)
+  const [activeZoneName, setActiveZoneName] = useState<string>(() => sampleLoop(HERO_START_S).zoneName)
   const [focusedBayId, setFocusedBayId] = useState<string | null>(null)
-  const [smoothSDisplay, setSmoothSDisplay] = useState<number>(HERO_START_S)
+  // Live camera arc-length ref shared directly with GalleryScene (ZERO 60fps React re-renders!)
+  const cameraSRef = useRef<number>(HERO_START_S)
 
   const [bagOpen, setBagOpen] = useState(false)
   const [bagItems, setBagItems] = useState<BagItem[]>(loadSavedBag)
@@ -322,7 +328,8 @@ export default function App() {
             return
           }
           tex.colorSpace = THREE.SRGBColorSpace
-          tex.anisotropy = 8
+          tex.anisotropy = perf.anisotropy
+          tex.generateMipmaps = true
           tex.needsUpdate = true
           if (texObjectsRef.current[art.id]) {
             texObjectsRef.current[art.id].dispose()
@@ -371,7 +378,6 @@ export default function App() {
     () => (focusedBayId ? bays.find((b) => b.bayId === focusedBayId) ?? null : null),
     [bays, focusedBayId]
   )
-  const activeZoneName = useMemo(() => sampleLoop(smoothSDisplay).zoneName, [smoothSDisplay])
 
   const bagCount = useMemo(
     () => bagItems.reduce((sum, item) => sum + item.quantity, 0),
@@ -437,23 +443,14 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [activeSection, bagOpen, focusedBayId, activeBay, stepBay, updateSection])
 
-  // Track nearest bay around the closed loop as smooth camera glides infinitely
-  const handleProgressS = useCallback(
-    (smoothS: number) => {
-      setSmoothSDisplay(smoothS)
-      if (focusedBayId || bays.length === 0) return
-      let bestIdx = 0
-      let bestDist = Infinity
-      for (let i = 0; i < bays.length; i++) {
-        const d = Math.abs(loopDelta(smoothS, bays[i].s))
-        if (d < bestDist) {
-          bestDist = d
-          bestIdx = i
-        }
-      }
-      setActiveBayIndex((prev) => (prev === bestIdx ? prev : bestIdx))
+  // Notify React ONLY when active bay index or architectural zone actually changes
+  const handleActiveChange = useCallback(
+    (bayIdx: number, zoneName: string) => {
+      if (focusedBayId) return
+      setActiveBayIndex((prev) => (prev === bayIdx ? prev : bayIdx))
+      setActiveZoneName((prev) => (prev === zoneName ? prev : zoneName))
     },
-    [bays, focusedBayId]
+    [focusedBayId]
   )
 
   const focusBay = useCallback((bay: GalleryBayInstance) => {
@@ -730,13 +727,16 @@ export default function App() {
 
   return (
     <div
-      className="relative h-full w-full overflow-hidden bg-[#f4f2ee] select-none"
+      className={`relative h-full w-full overflow-hidden bg-[#f4f2ee] select-none ${
+        activeSection === 'gallery' ? 'touch-none' : ''
+      }`}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       data-loop-length={Math.round(LOOP_LENGTH)}
+      data-perf-mode={perf.isMobile ? (perf.isLowEnd ? 'mobile-low' : 'mobile') : 'desktop'}
     >
       <LoadingOverlay ready={sceneReady} progress={loadProgress} />
 
@@ -746,14 +746,15 @@ export default function App() {
         ) : (
           <div className="h-full w-full">
             <Canvas
-              shadows={{ type: THREE.PCFShadowMap }}
-              dpr={[1, 2]}
+              frameloop={activeSection === 'gallery' ? 'always' : 'never'}
+              shadows={perf.enableShadows ? { type: THREE.PCFShadowMap } : false}
+              dpr={[1, perf.maxDpr]}
               camera={{ fov: 44, near: 0.1, far: 90, position: [14, 1.62, 10] }}
               gl={{
-                antialias: true,
+                antialias: perf.antialias,
                 toneMapping: THREE.ACESFilmicToneMapping,
                 toneMappingExposure: 1.04,
-                powerPreference: 'high-performance',
+                powerPreference: perf.isMobile ? 'default' : 'high-performance',
               }}
               onCreated={({ gl }) => {
                 gl.domElement.addEventListener('webglcontextlost', (e) => {
@@ -768,13 +769,16 @@ export default function App() {
                 focusedBayId={focusedBayId}
                 artworkSizes={artworkSizes}
                 isModalOpen={bagOpen || activeSection !== 'gallery'}
-                onProgressS={handleProgressS}
+                isMobile={perf.isMobile}
+                cameraSRef={cameraSRef}
+                onActiveChange={handleActiveChange}
               />
               <GalleryScene
                 bays={bays}
                 activeBayIndex={activeBayIndex}
                 focusedBayId={focusedBayId}
-                cameraS={wrapS(smoothSDisplay)}
+                cameraSRef={cameraSRef}
+                perf={perf}
                 artworkSizes={artworkSizes}
                 artworkFrames={artworkFrames}
                 textures={textures}

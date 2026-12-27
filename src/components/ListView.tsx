@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react'
-import { ARTISTS, ARTWORKS, getFrameOption } from '../data/artworks'
+import { getFrameOption } from '../data/artworks'
 import type { Artwork, FrameId } from '../data/artworks'
 
 interface ListViewProps {
   visible: boolean
+  artworks: Artwork[]
   artworkFrames: Record<string, FrameId>
   onSelectArtwork: (artwork: Artwork) => void
+  onOpenAdmin: () => void
   onClose: () => void
 }
 
@@ -13,20 +15,27 @@ type MoodFilter = 'all' | Artwork['mood']
 
 export function ListView({
   visible,
+  artworks,
   artworkFrames,
   onSelectArtwork,
+  onOpenAdmin,
   onClose,
 }: ListViewProps) {
   const [mood, setMood] = useState<MoodFilter>('all')
   const [artistFilter, setArtistFilter] = useState<string>('all')
 
+  const artistNames = useMemo(
+    () => Array.from(new Set(artworks.map((a) => a.artist))).sort(),
+    [artworks]
+  )
+
   const filtered = useMemo(() => {
-    return ARTWORKS.filter((art) => {
+    return artworks.filter((art) => {
       if (mood !== 'all' && art.mood !== mood) return false
       if (artistFilter !== 'all' && art.artist !== artistFilter) return false
       return true
     })
-  }, [mood, artistFilter])
+  }, [artworks, mood, artistFilter])
 
   if (!visible) return null
 
@@ -72,12 +81,20 @@ export function ListView({
               className="border-b border-[#1f1e1b]/30 bg-transparent pb-1 text-[10.5px] uppercase tracking-[0.14em] text-[#1f1e1b] outline-none"
             >
               <option value="all">All artists</option>
-              {ARTISTS.map((a) => (
-                <option key={a.name} value={a.name}>
-                  {a.name}
+              {artistNames.map((name) => (
+                <option key={name} value={name}>
+                  {name}
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="gallery-label gallery-underline cursor-pointer text-[#5d5851] hover:text-[#1f1e1b]"
+            >
+              + Add painting
+            </button>
 
             <button
               type="button"

@@ -4,8 +4,6 @@ import type { Artwork, FrameId, SizeId } from '../data/artworks'
 interface DetailPanelProps {
   artwork: Artwork
   visible: boolean
-  activeIndex: number
-  totalCount: number
   selectedSize: SizeId
   selectedFrame: FrameId
   quantity: number
@@ -22,8 +20,6 @@ interface DetailPanelProps {
 export function DetailPanel({
   artwork,
   visible,
-  activeIndex,
-  totalCount,
   selectedSize,
   selectedFrame,
   quantity,
@@ -184,7 +180,6 @@ export function DetailPanel({
               <button
                 type="button"
                 onClick={onPrev}
-                disabled={activeIndex <= 0}
                 aria-label="Previous artwork"
                 className="gallery-circle-btn"
               >
@@ -206,7 +201,6 @@ export function DetailPanel({
               <button
                 type="button"
                 onClick={onNext}
-                disabled={activeIndex >= totalCount - 1}
                 aria-label="Next artwork"
                 className="gallery-circle-btn"
               >

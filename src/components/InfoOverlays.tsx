@@ -1,22 +1,43 @@
 import { useState } from 'react'
-import { ARTISTS, ARTWORKS, FRAME_OPTIONS, SIZE_OPTIONS } from '../data/artworks'
+import { ARTISTS, FRAME_OPTIONS, SIZE_OPTIONS } from '../data/artworks'
 import type { Artwork } from '../data/artworks'
 import { GALLERY_INFO, JOURNAL_ESSAYS } from '../data/journal'
 import type { NavSection } from './TopNav'
 
 interface InfoOverlaysProps {
   section: NavSection
+  artworks: Artwork[]
   onSelectArtwork: (artwork: Artwork) => void
   onClose: () => void
 }
 
-export function InfoOverlays({ section, onSelectArtwork, onClose }: InfoOverlaysProps) {
+export function InfoOverlays({ section, artworks, onSelectArtwork, onClose }: InfoOverlaysProps) {
   const [openEssayId, setOpenEssayId] = useState<string>(JOURNAL_ESSAYS[0].id)
   const [visitSubmitted, setVisitSubmitted] = useState(false)
   const [visitName, setVisitName] = useState('')
   const [visitDate, setVisitDate] = useState('2026-12-30')
 
-  if (section === 'gallery' || section === 'list') return null
+  if (section === 'gallery' || section === 'list' || section === 'admin') return null
+
+  const knownNames = new Set(ARTISTS.map((a) => a.name))
+  const guestArtists = Array.from(
+    new Map(
+      artworks
+        .filter((a) => !knownNames.has(a.artist))
+        .map((a) => [
+          a.artist,
+          {
+            name: a.artist,
+            city: a.artistCity || 'Guest Studio',
+            born: a.year,
+            studio: 'Guest submission',
+            bio: `Added to the RIND exhibition via Admin Control. Currently hanging live along the gallery loop.`,
+            statement: a.description,
+          },
+        ])
+    ).values()
+  )
+  const roster = [...guestArtists, ...ARTISTS]
 
   return (
     <div
@@ -28,7 +49,14 @@ export function InfoOverlays({ section, onSelectArtwork, onClose }: InfoOverlays
         {/* Section Header */}
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#1f1e1b]/14 pb-7">
           <div>
-            <p className="gallery-label text-[#5d5851]">RIND Gallery</p>
+            <div className="flex items-center gap-2.5">
+              <img
+                src="/brand/logo.png"
+                alt="RIND logo"
+                className="h-5 w-5 object-contain"
+              />
+              <p className="gallery-label text-[#5d5851]">RIND Gallery</p>
+            </div>
             <h1 className="mt-2 font-display text-[42px] uppercase leading-[0.95] tracking-[0.02em] text-[#1f1e1b] sm:text-[54px]">
               {section}
             </h1>
@@ -45,8 +73,9 @@ export function InfoOverlays({ section, onSelectArtwork, onClose }: InfoOverlays
         {/* ARTISTS */}
         {section === 'artists' && (
           <div className="mt-10 divide-y divide-[#1f1e1b]/12">
-            {ARTISTS.map((artist) => {
-              const works = ARTWORKS.filter((a) => a.artist === artist.name)
+            {roster.map((artist) => {
+              const works = artworks.filter((a) => a.artist === artist.name)
+              if (works.length === 0) return null
               return (
                 <article
                   key={artist.name}

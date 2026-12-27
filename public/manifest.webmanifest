@@ -1,0 +1,21 @@
+{
+  "name": "RIND — Fruit Still-Life Gallery",
+  "short_name": "RIND",
+  "description": "Walk through an infinite looping 3D gallery of fruit and botanical paintings.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f2ee",
+  "theme_color": "#1f1e1b",
+  "icons": [
+    {
+      "src": "/brand/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/logo.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

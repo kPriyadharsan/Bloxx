@@ -55,6 +55,14 @@ export interface Artwork {
   phi: number
   /** Order index when strolling or clicking arrows (0..11) */
   order: number
+  /** True when uploaded or added by a user via Admin control */
+  isCustom?: boolean
+  /** Admin hidden state (excluded from 3D loop & List view until restored) */
+  isHidden?: boolean
+  /** Default frame finish selected in Admin control */
+  defaultFrame?: FrameId
+  /** Preferred wall side placement when hung in the gallery */
+  preferredWall?: 'auto' | WallSide
 }
 
 export interface ArtistProfile {
@@ -488,6 +496,6 @@ export function computePrice(artwork: Artwork, sizeId: SizeId, frameId: FrameId)
   return artwork.basePrice + size.priceDelta + frame.priceDelta
 }
 
-export function getArtworkById(id: string): Artwork | undefined {
-  return ARTWORKS.find((a) => a.id === id)
+export function getArtworkById(id: string, list: Artwork[] = ARTWORKS): Artwork | undefined {
+  return list.find((a) => a.id === id)
 }

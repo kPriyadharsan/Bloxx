@@ -2,10 +2,26 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState } from 're
 import type { ErrorInfo, ReactNode } from 'react'
 import { Canvas } from '@react-three/fiber'
 import * as THREE from 'three'
-import { ARTWORKS } from './data/artworks'
+import { ARTWORKS as BUILTIN_ARTWORKS } from './data/artworks'
 import type { Artwork, FrameId, SizeId } from './data/artworks'
+import {
+  EMPTY_ADMIN_STATE,
+  clearAdminState,
+  loadAdminState,
+  saveAdminState,
+} from './data/customStore'
+import type { PersistedAdminState } from './data/customStore'
+import {
+  HERO_START_S,
+  LOOP_LENGTH,
+  buildHangingBays,
+  loopDelta,
+  sampleLoop,
+  wrapS,
+} from './gallery/curveMath'
 import { GalleryScene } from './gallery/GalleryScene'
 import { CameraRig } from './gallery/CameraRig'
+import type { GalleryBayInstance } from './gallery/ArtworkFrame'
 import { TopNav } from './components/TopNav'
 import type { NavSection } from './components/TopNav'
 import { CorridorHUD } from './components/CorridorHUD'
@@ -14,19 +30,39 @@ import { BagDrawer } from './components/BagDrawer'
 import type { BagItem } from './components/BagDrawer'
 import { ListView } from './components/ListView'
 import { InfoOverlays } from './components/InfoOverlays'
+import { AdminPage } from './components/AdminPage'
+import type { ArtworkDraft } from './components/AdminPage'
 import { LoadingOverlay } from './components/LoadingOverlay'
 
-const STORAGE_KEY = 'rind-gallery-bag-v1'
+const BAG_STORAGE_KEY = 'rind-gallery-bag-v1'
 
 function loadSavedBag(): BagItem[] {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    const raw = window.localStorage.getItem(BAG_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? parsed : []
   } catch {
     return []
   }
+}
+
+function getInitialSectionFromURL(): NavSection {
+  if (typeof window === 'undefined') return 'gallery'
+  const p = window.location.pathname.toLowerCase()
+  const h = window.location.hash.toLowerCase()
+  if (p === '/admin' || h === '#/admin' || h === '#admin') return 'admin'
+  if (p === '/list' || h === '#/list' || h === '#list') return 'list'
+  return 'gallery'
+}
+
+function slugify(input: string): string {
+  return (
+    input
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'custom-work'
+  )
 }
 
 class SceneErrorBoundary extends Component<
@@ -50,54 +86,235 @@ class SceneErrorBoundary extends Component<
 }
 
 export default function App() {
-  const [activeSection, setActiveSection] = useState<NavSection>('gallery')
-  const [scrollTarget, setScrollTarget] = useState<number>(0)
-  const [activeIndex, setActiveIndex] = useState<number>(0)
-  const [focusedArtworkId, setFocusedArtworkId] = useState<string | null>(null)
+  const [activeSection, setActiveSection] = useState<NavSection>(getInitialSectionFromURL)
+  const [adminState, setAdminState] = useState<PersistedAdminState>(EMPTY_ADMIN_STATE)
+  const [adminLoaded, setAdminLoaded] = useState(false)
+
+  // Unbounded continuous loop scroll coordinate (-inf .. +inf) — loops infinitely forever!
+  const [scrollSTarget, setScrollSTarget] = useState<number>(HERO_START_S)
+  const [activeBayIndex, setActiveBayIndex] = useState<number>(0)
+  const [focusedBayId, setFocusedBayId] = useState<string | null>(null)
+  const [smoothSDisplay, setSmoothSDisplay] = useState<number>(HERO_START_S)
+
   const [bagOpen, setBagOpen] = useState(false)
   const [bagItems, setBagItems] = useState<BagItem[]>(loadSavedBag)
   const [quantity, setQuantity] = useState<number>(1)
   const [addedFeedback, setAddedFeedback] = useState(false)
   const [webglLost, setWebglLost] = useState(false)
 
-  // Live customization state per artwork (persisted as you walk around the gallery!)
-  const [artworkSizes, setArtworkSizes] = useState<Record<string, SizeId>>(() =>
-    Object.fromEntries(ARTWORKS.map((a) => [a.id, 'md' as SizeId]))
-  )
-  const [artworkFrames, setArtworkFrames] = useState<Record<string, FrameId>>(() =>
-    Object.fromEntries(ARTWORKS.map((a) => [a.id, 'oak' as FrameId]))
-  )
+  const [artworkSizes, setArtworkSizes] = useState<Record<string, SizeId>>({})
+  const [artworkFrames, setArtworkFrames] = useState<Record<string, FrameId>>({})
 
-  // Preload painting textures with progress tracking
+  // Cached Three.js textures keyed by artwork.id (tracks source URL so edits reload cleanly!)
   const [textures, setTextures] = useState<Record<string, THREE.Texture>>({})
+  const texSourcesRef = useRef<Record<string, string>>({})
+  const texObjectsRef = useRef<Record<string, THREE.Texture>>({})
   const [loadProgress, setLoadProgress] = useState(0)
   const [sceneReady, setSceneReady] = useState(false)
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
-  const dragStartRef = useRef<{ y: number; scroll: number } | null>(null)
+  const dragStartRef = useRef<{ x: number; scrollS: number } | null>(null)
   const isDraggingRef = useRef(false)
   const addedTimerRef = useRef<number | null>(null)
 
+  // Load persisted admin edits & custom user paintings from IndexedDB on boot
   useEffect(() => {
     let cancelled = false
-    const loader = new THREE.TextureLoader()
-    const loaded: Record<string, THREE.Texture> = {}
-    let completed = 0
-
-    const finishOne = () => {
-      completed += 1
+    loadAdminState().then((loaded) => {
       if (cancelled) return
-      setLoadProgress(completed / ARTWORKS.length)
-      if (completed === ARTWORKS.length) {
-        setTextures({ ...loaded })
-        window.setTimeout(() => {
-          if (!cancelled) setSceneReady(true)
-        }, 280)
+      setAdminState(loaded)
+      setAdminLoaded(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Persist admin state whenever changed after initial hydration
+  useEffect(() => {
+    if (!adminLoaded) return
+    void saveAdminState(adminState)
+  }, [adminState, adminLoaded])
+
+  // Sync URL hash cleanly for /admin deep-linking & browser back/forward
+  useEffect(() => {
+    const onHash = () => {
+      setActiveSection(getInitialSectionFromURL())
+    }
+    window.addEventListener('hashchange', onHash)
+    window.addEventListener('popstate', onHash)
+    return () => {
+      window.removeEventListener('hashchange', onHash)
+      window.removeEventListener('popstate', onHash)
+    }
+  }, [])
+
+  const updateSection = useCallback((next: NavSection) => {
+    setActiveSection(next)
+    if (next !== 'gallery') {
+      setFocusedBayId(null)
+    }
+    const desiredHash = next === 'admin' ? '#/admin' : next === 'list' ? '#/list' : ''
+    if (window.location.hash !== desiredHash) {
+      window.history.replaceState(null, '', desiredHash || window.location.pathname)
+    }
+  }, [])
+
+  // Merge built-in + custom uploaded artworks + metadata overrides + explicit admin order
+  const allManagedArtworks = useMemo<Artwork[]>(() => {
+    const merged: Artwork[] = [
+      ...adminState.customArtworks.map((c) => ({ ...c, isCustom: true })),
+      ...BUILTIN_ARTWORKS,
+    ].map((art) => {
+      const ov = adminState.overrides[art.id]
+      return ov ? { ...art, ...ov, id: art.id, isCustom: art.isCustom } : art
+    })
+
+    if (adminState.orderIds.length === 0) {
+      return merged.map((a, idx) => ({ ...a, order: idx }))
+    }
+
+    const orderMap = new Map(adminState.orderIds.map((id, i) => [id, i]))
+    const ordered = [...merged].sort((a, b) => {
+      const ia = orderMap.has(a.id) ? orderMap.get(a.id)! : a.isCustom ? -100 : 1000
+      const ib = orderMap.has(b.id) ? orderMap.get(b.id)! : b.isCustom ? -100 : 1000
+      return ia - ib
+    })
+    return ordered.map((a, idx) => ({ ...a, order: idx }))
+  }, [adminState])
+
+  const hiddenSet = useMemo(() => new Set(adminState.hiddenIds), [adminState.hiddenIds])
+
+  const visibleArtworks = useMemo(() => {
+    const list = allManagedArtworks.filter((a) => !hiddenSet.has(a.id))
+    return list.length > 0 ? list : [BUILTIN_ARTWORKS[0]]
+  }, [allManagedArtworks, hiddenSet])
+
+  // Distribute visible artworks across the full 118 m closed asymmetric looping room (~30-36 bays!)
+  const bays = useMemo<GalleryBayInstance[]>(() => {
+    const slots = buildHangingBays(visibleArtworks.length)
+    const assigned = new Map<string, number>()
+
+    // Preferred wall buckets help custom uploads land on outer/inner walls when requested
+    const primaryOuter = visibleArtworks.filter((a) => a.preferredWall === 'right')
+    const primaryInner = visibleArtworks.filter((a) => a.preferredWall === 'left')
+    const primaryAuto = visibleArtworks.filter(
+      (a) => !a.preferredWall || a.preferredWall === 'auto'
+    )
+
+    const outerIndices = slots.filter((b) => b.wall === 'right').map((b) => b.bayIndex)
+    const innerIndices = slots.filter((b) => b.wall === 'left').map((b) => b.bayIndex)
+
+    const slotArt = new Array<Artwork | null>(slots.length).fill(null)
+    const isPrimaryFlag = new Array<boolean>(slots.length).fill(false)
+
+    // Assign preferred outer works
+    let oPtr = 0
+    for (const art of primaryOuter) {
+      if (oPtr < outerIndices.length) {
+        slotArt[outerIndices[oPtr]] = art
+        isPrimaryFlag[outerIndices[oPtr]] = true
+        assigned.set(art.id, 1)
+        oPtr++
+      }
+    }
+    // Assign preferred inner works
+    let iPtr = 0
+    for (const art of primaryInner) {
+      if (iPtr < innerIndices.length) {
+        slotArt[innerIndices[iPtr]] = art
+        isPrimaryFlag[innerIndices[iPtr]] = true
+        assigned.set(art.id, 1)
+        iPtr++
+      }
+    }
+    // Place remaining visible artworks sequentially around empty bays (custom works land right at the front!)
+    const autoQueue = [...primaryAuto]
+    for (let idx = 0; idx < slots.length && autoQueue.length > 0; idx++) {
+      if (!slotArt[idx]) {
+        const next = autoQueue.shift()!
+        slotArt[idx] = next
+        isPrimaryFlag[idx] = true
+        assigned.set(next.id, 1)
       }
     }
 
-    ARTWORKS.forEach((art) => {
-      loader.load(
+    // Fill remaining companion exhibition bays cleanly around the long loop without adjacent duplicates
+    let cycleCursor = 0
+    for (let idx = 0; idx < slots.length; idx++) {
+      if (slotArt[idx]) continue
+      const prevId = idx > 0 ? slotArt[idx - 1]?.id : null
+      const nextId = idx < slots.length - 1 ? slotArt[idx + 1]?.id : slotArt[0]?.id
+      let chosen = visibleArtworks[cycleCursor % visibleArtworks.length]
+      for (let tries = 0; tries < visibleArtworks.length; tries++) {
+        const candidate = visibleArtworks[(cycleCursor + tries) % visibleArtworks.length]
+        if (candidate.id !== prevId && candidate.id !== nextId) {
+          chosen = candidate
+          cycleCursor = cycleCursor + tries + 1
+          break
+        }
+      }
+      slotArt[idx] = chosen
+    }
+
+    return slots.map((slot, idx) => ({
+      bayId: `bay-${idx}`,
+      bayIndex: idx,
+      s: slot.s,
+      wall: slot.wall,
+      artwork: slotArt[idx] ?? visibleArtworks[0],
+      isPrimary: isPrimaryFlag[idx],
+    }))
+  }, [visibleArtworks])
+
+  // Load/update Three.js textures whenever artworks are added, edited, or deleted
+  useEffect(() => {
+    if (!adminLoaded) return
+    let cancelled = false
+
+    const activeIds = new Set(allManagedArtworks.map((a) => a.id))
+
+    // Dispose textures of removed custom artworks
+    for (const existingId of Object.keys(texObjectsRef.current)) {
+      if (!activeIds.has(existingId)) {
+        texObjectsRef.current[existingId].dispose()
+        delete texObjectsRef.current[existingId]
+        delete texSourcesRef.current[existingId]
+      }
+    }
+
+    const toLoad = allManagedArtworks.filter((a) => texSourcesRef.current[a.id] !== a.image)
+    if (toLoad.length === 0) {
+      if (adminLoaded) {
+        queueMicrotask(() => {
+          if (cancelled) return
+          setLoadProgress(1)
+          setSceneReady(true)
+        })
+      }
+      return
+    }
+
+    let done = 0
+    const finishOne = () => {
+      done += 1
+      if (cancelled) return
+      if (!sceneReady) {
+        setLoadProgress(done / toLoad.length)
+      }
+      setTextures({ ...texObjectsRef.current })
+      if (done === toLoad.length) {
+        window.setTimeout(() => {
+          if (!cancelled) setSceneReady(true)
+        }, 180)
+      }
+    }
+
+    toLoad.forEach((art) => {
+      const isExternal = /^https?:\/\//i.test(art.image) && !art.image.startsWith(window.location.origin)
+      const imgLoader = new THREE.TextureLoader()
+      if (isExternal) imgLoader.setCrossOrigin('anonymous')
+      imgLoader.load(
         art.image,
         (tex) => {
           if (cancelled) {
@@ -107,7 +324,11 @@ export default function App() {
           tex.colorSpace = THREE.SRGBColorSpace
           tex.anisotropy = 8
           tex.needsUpdate = true
-          loaded[art.id] = tex
+          if (texObjectsRef.current[art.id]) {
+            texObjectsRef.current[art.id].dispose()
+          }
+          texObjectsRef.current[art.id] = tex
+          texSourcesRef.current[art.id] = art.image
           finishOne()
         },
         undefined,
@@ -117,7 +338,6 @@ export default function App() {
       )
     })
 
-    // Safety release so gallery opens even if an asset lags
     const safety = window.setTimeout(() => {
       if (!cancelled) setSceneReady(true)
     }, 3500)
@@ -125,141 +345,161 @@ export default function App() {
     return () => {
       cancelled = true
       window.clearTimeout(safety)
-      Object.values(loaded).forEach((t) => t.dispose())
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allManagedArtworks, adminLoaded])
+
+  // Dispose all GPU textures on full app unmount
+  useEffect(() => {
+    const texMap = texObjectsRef.current
+    return () => {
+      Object.values(texMap).forEach((t) => t.dispose())
     }
   }, [])
 
-  // Persist bag locally
+  // Persist shopping bag locally
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(bagItems))
+      window.localStorage.setItem(BAG_STORAGE_KEY, JSON.stringify(bagItems))
     } catch {
-      // ignore storage quota errors
+      // ignore storage errors
     }
   }, [bagItems])
 
-  const activeArtwork = ARTWORKS[activeIndex] ?? ARTWORKS[0]
-  const focusedArtwork = useMemo(
-    () => (focusedArtworkId ? ARTWORKS.find((a) => a.id === focusedArtworkId) ?? null : null),
-    [focusedArtworkId]
+  const activeBay = bays[activeBayIndex] ?? bays[0]
+  const focusedBay = useMemo(
+    () => (focusedBayId ? bays.find((b) => b.bayId === focusedBayId) ?? null : null),
+    [bays, focusedBayId]
   )
+  const activeZoneName = useMemo(() => sampleLoop(smoothSDisplay).zoneName, [smoothSDisplay])
 
   const bagCount = useMemo(
     () => bagItems.reduce((sum, item) => sum + item.quantity, 0),
     [bagItems]
   )
 
-  // Handle wheel scrolling through the 3D gallery corridor
+  // Unbounded smooth wheel scroll around the 118 m closed loop!
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
-      if (activeSection !== 'gallery' || bagOpen || focusedArtworkId) return
+      if (activeSection !== 'gallery' || bagOpen || focusedBayId) return
       e.preventDefault()
       const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX
-      const step = delta * 0.00185
-      setScrollTarget((prev) => {
-        const next = Math.max(0, Math.min(ARTWORKS.length - 1, prev + step))
-        return next
-      })
+      // Roughly 1 wheel notch (~100px) advances ~1.35 m smoothly around the loop forever
+      setScrollSTarget((prev) => prev + delta * 0.0135)
     }
     window.addEventListener('wheel', onWheel, { passive: false })
     return () => window.removeEventListener('wheel', onWheel)
-  }, [activeSection, bagOpen, focusedArtworkId])
+  }, [activeSection, bagOpen, focusedBayId])
 
-  // Keyboard navigation (arrows, escape, enter)
+  // Step forward or backward infinitely around the closed loop bays
+  const stepBay = useCallback(
+    (delta: number) => {
+      if (bays.length === 0) return
+      const nextIdx = (activeBayIndex + delta + bays.length) % bays.length
+      const nextBay = bays[nextIdx]
+      setActiveBayIndex(nextIdx)
+      setScrollSTarget((prev) => prev + loopDelta(wrapS(prev), nextBay.s))
+      if (focusedBayId) {
+        setFocusedBayId(nextBay.bayId)
+        setQuantity(1)
+        setAddedFeedback(false)
+      }
+    },
+    [bays, activeBayIndex, focusedBayId]
+  )
+
+  // Keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (activeSection === 'admin') {
+        if (e.key === 'Escape') updateSection('gallery')
+        return
+      }
       if (e.key === 'Escape') {
-        if (bagOpen) {
-          setBagOpen(false)
-        } else if (focusedArtworkId) {
-          setFocusedArtworkId(null)
-        } else if (activeSection !== 'gallery') {
-          setActiveSection('gallery')
-        }
+        if (bagOpen) setBagOpen(false)
+        else if (focusedBayId) setFocusedBayId(null)
+        else if (activeSection !== 'gallery') updateSection('gallery')
         return
       }
       if (bagOpen || activeSection !== 'gallery') return
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
         e.preventDefault()
-        const nextIdx = Math.min(ARTWORKS.length - 1, activeIndex + 1)
-        setActiveIndex(nextIdx)
-        setScrollTarget(nextIdx)
-        if (focusedArtworkId) {
-          setFocusedArtworkId(ARTWORKS[nextIdx].id)
-          setQuantity(1)
-        }
+        stepBay(1)
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
         e.preventDefault()
-        const prevIdx = Math.max(0, activeIndex - 1)
-        setActiveIndex(prevIdx)
-        setScrollTarget(prevIdx)
-        if (focusedArtworkId) {
-          setFocusedArtworkId(ARTWORKS[prevIdx].id)
-          setQuantity(1)
-        }
-      } else if (e.key === 'Enter' && !focusedArtworkId) {
-        setFocusedArtworkId(ARTWORKS[activeIndex].id)
+        stepBay(-1)
+      } else if (e.key === 'Enter' && !focusedBayId && activeBay) {
+        setFocusedBayId(activeBay.bayId)
         setQuantity(1)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activeSection, activeIndex, bagOpen, focusedArtworkId])
+  }, [activeSection, bagOpen, focusedBayId, activeBay, stepBay, updateSection])
 
-  // Keep activeIndex synced cleanly with smooth camera corridor progress
-  const handleProgressChange = useCallback(
-    (smoothIdx: number) => {
-      if (focusedArtworkId) return
-      const rounded = Math.max(0, Math.min(ARTWORKS.length - 1, Math.round(smoothIdx)))
-      setActiveIndex((prev) => (prev === rounded ? prev : rounded))
+  // Track nearest bay around the closed loop as smooth camera glides infinitely
+  const handleProgressS = useCallback(
+    (smoothS: number) => {
+      setSmoothSDisplay(smoothS)
+      if (focusedBayId || bays.length === 0) return
+      let bestIdx = 0
+      let bestDist = Infinity
+      for (let i = 0; i < bays.length; i++) {
+        const d = Math.abs(loopDelta(smoothS, bays[i].s))
+        if (d < bestDist) {
+          bestDist = d
+          bestIdx = i
+        }
+      }
+      setActiveBayIndex((prev) => (prev === bestIdx ? prev : bestIdx))
     },
-    [focusedArtworkId]
+    [bays, focusedBayId]
   )
 
-  const handleSelectArtwork = useCallback((artwork: Artwork) => {
-    setActiveSection('gallery')
-    setActiveIndex(artwork.order)
-    setScrollTarget(artwork.order)
-    setFocusedArtworkId(artwork.id)
+  const focusBay = useCallback((bay: GalleryBayInstance) => {
+    updateSection('gallery')
+    setActiveBayIndex(bay.bayIndex)
+    setScrollSTarget((prev) => prev + loopDelta(wrapS(prev), bay.s))
+    setFocusedBayId(bay.bayId)
     setQuantity(1)
     setAddedFeedback(false)
-  }, [])
+  }, [updateSection])
 
-  const handleStep = useCallback(
-    (delta: number) => {
-      const targetIdx = Math.max(0, Math.min(ARTWORKS.length - 1, activeIndex + delta))
-      setActiveIndex(targetIdx)
-      setScrollTarget(targetIdx)
-      if (focusedArtworkId) {
-        setFocusedArtworkId(ARTWORKS[targetIdx].id)
-        setQuantity(1)
-        setAddedFeedback(false)
+  const focusArtworkById = useCallback(
+    (artworkId: string) => {
+      const targetBay =
+        bays.find((b) => b.artwork.id === artworkId && b.isPrimary) ??
+        bays.find((b) => b.artwork.id === artworkId)
+      if (targetBay) {
+        focusBay(targetBay)
       }
     },
-    [activeIndex, focusedArtworkId]
+    [bays, focusBay]
   )
 
+  // Live customization handlers
   const handleSelectSize = useCallback(
     (sizeId: SizeId) => {
-      if (!focusedArtwork) return
-      setArtworkSizes((prev) => ({ ...prev, [focusedArtwork.id]: sizeId }))
+      if (!focusedBay) return
+      setArtworkSizes((prev) => ({ ...prev, [focusedBay.artwork.id]: sizeId }))
     },
-    [focusedArtwork]
+    [focusedBay]
   )
 
   const handleSelectFrame = useCallback(
     (frameId: FrameId) => {
-      if (!focusedArtwork) return
-      setArtworkFrames((prev) => ({ ...prev, [focusedArtwork.id]: frameId }))
+      if (!focusedBay) return
+      setArtworkFrames((prev) => ({ ...prev, [focusedBay.artwork.id]: frameId }))
     },
-    [focusedArtwork]
+    [focusedBay]
   )
 
   const handleAddToBag = useCallback(() => {
-    if (!focusedArtwork) return
-    const sizeId = artworkSizes[focusedArtwork.id] ?? 'md'
-    const frameId = artworkFrames[focusedArtwork.id] ?? 'oak'
-    const key = `${focusedArtwork.id}:${sizeId}:${frameId}`
+    if (!focusedBay) return
+    const art = focusedBay.artwork
+    const sizeId = artworkSizes[art.id] ?? 'md'
+    const frameId = artworkFrames[art.id] ?? art.defaultFrame ?? 'oak'
+    const key = `${art.id}:${sizeId}:${frameId}`
 
     setBagItems((prev) => {
       const existing = prev.find((item) => item.key === key)
@@ -268,7 +508,7 @@ export default function App() {
           item.key === key ? { ...item, quantity: item.quantity + quantity } : item
         )
       }
-      return [...prev, { key, artworkId: focusedArtwork.id, sizeId, frameId, quantity }]
+      return [...prev, { key, artworkId: art.id, sizeId, frameId, quantity }]
     })
 
     setAddedFeedback(true)
@@ -277,50 +517,162 @@ export default function App() {
       setAddedFeedback(false)
       setBagOpen(true)
     }, 320)
-  }, [focusedArtwork, artworkSizes, artworkFrames, quantity])
+  }, [focusedBay, artworkSizes, artworkFrames, quantity])
 
   const handleUpdateBagQty = useCallback((key: string, delta: number) => {
     setBagItems((prev) =>
       prev
-        .map((item) =>
-          item.key === key ? { ...item, quantity: item.quantity + delta } : item
-        )
+        .map((item) => (item.key === key ? { ...item, quantity: item.quantity + delta } : item))
         .filter((item) => item.quantity > 0)
     )
   }, [])
 
-  const handleClearBag = useCallback(() => {
-    setBagItems([])
+  // --- ADMIN CRUD HANDLERS ---
+  const handleAddArtwork = useCallback((draft: ArtworkDraft) => {
+    const id = `custom-${slugify(draft.title)}-${Date.now().toString(36)}`
+    const newArtwork: Artwork = {
+      id,
+      slug: slugify(draft.title),
+      title: draft.title,
+      artist: draft.artist,
+      artistCity: draft.artistCity,
+      year: draft.year,
+      medium: draft.medium,
+      edition: draft.edition,
+      description: draft.description,
+      mood: draft.mood,
+      image: draft.image,
+      spillColor: draft.spillColor,
+      secondaryColor: draft.secondaryColor,
+      floorColor: draft.floorColor,
+      basePrice: draft.basePrice,
+      wall: draft.preferredWall === 'left' ? 'left' : 'right',
+      phi: 0,
+      order: 0,
+      isCustom: true,
+      defaultFrame: draft.defaultFrame,
+      preferredWall: draft.preferredWall,
+    }
+    setArtworkFrames((prev) => ({ ...prev, [id]: draft.defaultFrame }))
+    setAdminState((prev) => ({
+      ...prev,
+      customArtworks: [newArtwork, ...prev.customArtworks],
+      orderIds: [id, ...(prev.orderIds.length ? prev.orderIds : BUILTIN_ARTWORKS.map((a) => a.id))],
+    }))
   }, [])
 
+  const handleUpdateArtwork = useCallback((id: string, draft: Partial<ArtworkDraft>) => {
+    if (draft.defaultFrame) {
+      setArtworkFrames((prev) => ({ ...prev, [id]: draft.defaultFrame! }))
+    }
+    setAdminState((prev) => {
+      const isCustom = prev.customArtworks.some((c) => c.id === id)
+      if (isCustom) {
+        return {
+          ...prev,
+          customArtworks: prev.customArtworks.map((c) =>
+            c.id === id
+              ? {
+                  ...c,
+                  ...draft,
+                  wall:
+                    draft.preferredWall === 'left'
+                      ? 'left'
+                      : draft.preferredWall === 'right'
+                        ? 'right'
+                        : c.wall,
+                }
+              : c
+          ),
+        }
+      }
+      return {
+        ...prev,
+        overrides: {
+          ...prev.overrides,
+          [id]: {
+            ...(prev.overrides[id] ?? {}),
+            ...draft,
+          },
+        },
+      }
+    })
+  }, [])
+
+  const handleDeleteArtwork = useCallback((id: string) => {
+    setAdminState((prev) => ({
+      ...prev,
+      customArtworks: prev.customArtworks.filter((c) => c.id !== id),
+      hiddenIds: prev.hiddenIds.filter((x) => x !== id),
+      orderIds: prev.orderIds.filter((x) => x !== id),
+    }))
+    setBagItems((prev) => prev.filter((item) => item.artworkId !== id))
+    if (focusedBay?.artwork.id === id) {
+      setFocusedBayId(null)
+    }
+  }, [focusedBay])
+
+  const handleToggleHidden = useCallback((id: string) => {
+    setAdminState((prev) => {
+      const exists = prev.hiddenIds.includes(id)
+      const hiddenIds = exists
+        ? prev.hiddenIds.filter((x) => x !== id)
+        : [...prev.hiddenIds, id]
+      return { ...prev, hiddenIds }
+    })
+  }, [])
+
+  const handleMoveArtwork = useCallback(
+    (id: string, direction: -1 | 1) => {
+      setAdminState((prev) => {
+        const currentIds =
+          prev.orderIds.length > 0
+            ? allManagedArtworks.map((a) => a.id)
+            : allManagedArtworks.map((a) => a.id)
+        const idx = currentIds.indexOf(id)
+        const swapIdx = idx + direction
+        if (idx < 0 || swapIdx < 0 || swapIdx >= currentIds.length) return prev
+        const nextIds = [...currentIds]
+        ;[nextIds[idx], nextIds[swapIdx]] = [nextIds[swapIdx], nextIds[idx]]
+        return { ...prev, orderIds: nextIds }
+      })
+    },
+    [allManagedArtworks]
+  )
+
+  const handleResetDefaults = useCallback(() => {
+    void clearAdminState()
+    setAdminState(EMPTY_ADMIN_STATE)
+    setArtworkFrames({})
+    setArtworkSizes({})
+  }, [])
+
+  // Touch & drag unbounded infinite corridor navigation
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (activeSection !== 'gallery' || bagOpen || focusedArtworkId) return
+    if (activeSection !== 'gallery' || bagOpen || focusedBayId) return
     touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
   }
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (!touchStartRef.current || activeSection !== 'gallery' || bagOpen || focusedArtworkId) return
+    if (!touchStartRef.current || activeSection !== 'gallery' || bagOpen || focusedBayId) return
     const dx = touchStartRef.current.x - e.touches[0].clientX
     const dy = touchStartRef.current.y - e.touches[0].clientY
     touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
-    const step = (dy + dx * 0.85) * 0.0045
-    setScrollTarget((prev) => Math.max(0, Math.min(ARTWORKS.length - 1, prev + step)))
+    setScrollSTarget((prev) => prev + (dy + dx * 0.85) * 0.032)
   }
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (e.pointerType !== 'mouse' || activeSection !== 'gallery' || bagOpen || focusedArtworkId) return
-    dragStartRef.current = { y: e.clientX, scroll: scrollTarget }
+    if (e.pointerType !== 'mouse' || activeSection !== 'gallery' || bagOpen || focusedBayId) return
+    dragStartRef.current = { x: e.clientX, scrollS: scrollSTarget }
     isDraggingRef.current = false
   }
 
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!dragStartRef.current || e.buttons !== 1) return
-    const dx = dragStartRef.current.y - e.clientX
+    const dx = dragStartRef.current.x - e.clientX
     if (Math.abs(dx) > 6) isDraggingRef.current = true
     if (isDraggingRef.current) {
-      setScrollTarget(
-        Math.max(0, Math.min(ARTWORKS.length - 1, dragStartRef.current.scroll + dx * 0.0042))
-      )
+      setScrollSTarget(dragStartRef.current.scrollS + dx * 0.028)
     }
   }
 
@@ -333,39 +685,46 @@ export default function App() {
 
   const handleBackgroundClick = useCallback(() => {
     if (isDraggingRef.current) return
-    if (focusedArtworkId) {
-      setFocusedArtworkId(null)
+    if (focusedBayId) {
+      setFocusedBayId(null)
     }
-  }, [focusedArtworkId])
-
-  const handleNavSelect = (section: NavSection) => {
-    setActiveSection(section)
-    if (section !== 'gallery') {
-      setFocusedArtworkId(null)
-    }
-  }
+  }, [focusedBayId])
 
   const handleHome = () => {
-    setActiveSection('gallery')
-    setFocusedArtworkId(null)
-    setActiveIndex(0)
-    setScrollTarget(0)
+    updateSection('gallery')
+    setFocusedBayId(null)
+    setActiveBayIndex(0)
+    setScrollSTarget((prev) => prev + loopDelta(wrapS(prev), HERO_START_S))
     setBagOpen(false)
   }
 
   const fallbackView = (
     <div className="flex h-full w-full flex-col items-center justify-center bg-[#f4f2ee] px-6 text-center">
+      <img
+        src="/brand/logo.png"
+        alt="RIND logo"
+        className="mb-4 h-14 w-14 object-contain"
+      />
       <h1 className="font-display text-[36px] uppercase text-[#1f1e1b]">RIND Gallery</h1>
       <p className="mt-3 max-w-md text-[14px] text-[#5d5851]">
-        Interactive 3D rendering is unavailable on this device. Browse the full exhibition in the catalog list below.
+        Interactive 3D rendering is unavailable on this device. Browse the exhibition list or manage works in Admin.
       </p>
-      <button
-        type="button"
-        onClick={() => setActiveSection('list')}
-        className="mt-6 h-[46px] cursor-pointer border border-[#1f1e1b]/70 px-7 text-[#1f1e1b]"
-      >
-        <span className="gallery-label">Open Exhibition List</span>
-      </button>
+      <div className="mt-6 flex gap-4">
+        <button
+          type="button"
+          onClick={() => updateSection('list')}
+          className="h-[46px] cursor-pointer border border-[#1f1e1b]/70 px-7 text-[#1f1e1b]"
+        >
+          <span className="gallery-label">Open List</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => updateSection('admin')}
+          className="h-[46px] cursor-pointer border border-[#1f1e1b] bg-[#1f1e1b] px-7 text-[#fbfaf8]"
+        >
+          <span className="gallery-label">Open Admin</span>
+        </button>
+      </div>
     </div>
   )
 
@@ -377,11 +736,10 @@ export default function App() {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      data-loop-length={Math.round(LOOP_LENGTH)}
     >
-      {/* Loading Curtain */}
       <LoadingOverlay ready={sceneReady} progress={loadProgress} />
 
-      {/* 3D Curved Gallery Canvas */}
       <SceneErrorBoundary fallback={fallbackView}>
         {webglLost ? (
           fallbackView
@@ -390,7 +748,7 @@ export default function App() {
             <Canvas
               shadows={{ type: THREE.PCFShadowMap }}
               dpr={[1, 2]}
-              camera={{ fov: 44, near: 0.1, far: 80, position: [0, 1.62, 4] }}
+              camera={{ fov: 44, near: 0.1, far: 90, position: [14, 1.62, 10] }}
               gl={{
                 antialias: true,
                 toneMapping: THREE.ACESFilmicToneMapping,
@@ -405,20 +763,23 @@ export default function App() {
               }}
             >
               <CameraRig
-                scrollTarget={scrollTarget}
-                focusedArtworkId={focusedArtworkId}
+                bays={bays}
+                scrollSTarget={scrollSTarget}
+                focusedBayId={focusedBayId}
                 artworkSizes={artworkSizes}
                 isModalOpen={bagOpen || activeSection !== 'gallery'}
-                onProgressChange={handleProgressChange}
+                onProgressS={handleProgressS}
               />
               <GalleryScene
-                activeIndex={activeIndex}
-                focusedArtworkId={focusedArtworkId}
+                bays={bays}
+                activeBayIndex={activeBayIndex}
+                focusedBayId={focusedBayId}
+                cameraS={wrapS(smoothSDisplay)}
                 artworkSizes={artworkSizes}
                 artworkFrames={artworkFrames}
                 textures={textures}
-                onSelectArtwork={(art) => {
-                  if (!isDraggingRef.current) handleSelectArtwork(art)
+                onSelectBay={(bay) => {
+                  if (!isDraggingRef.current) focusBay(bay)
                 }}
                 onBackgroundClick={handleBackgroundClick}
               />
@@ -427,77 +788,89 @@ export default function App() {
         )}
       </SceneErrorBoundary>
 
-      {/* Fixed Minimal Editorial Header */}
       <TopNav
         activeSection={activeSection}
         bagCount={bagCount}
-        isDetailOpen={focusedArtworkId !== null}
-        onSelectSection={handleNavSelect}
+        isDetailOpen={focusedBayId !== null}
+        onSelectSection={updateSection}
         onOpenBag={() => setBagOpen(true)}
         onHome={handleHome}
       />
 
-      {/* Corridor Bottom Artwork HUD & Walk Controls */}
-      <CorridorHUD
-        artwork={activeArtwork}
-        activeIndex={activeIndex}
-        totalCount={ARTWORKS.length}
-        visible={activeSection === 'gallery' && !focusedArtworkId}
-        onPrev={() => handleStep(-1)}
-        onNext={() => handleStep(1)}
-        onLookCloser={() => handleSelectArtwork(activeArtwork)}
-      />
+      {activeBay && (
+        <CorridorHUD
+          artwork={activeBay.artwork}
+          activeIndex={activeBayIndex}
+          totalCount={bays.length}
+          zoneName={activeZoneName}
+          visible={activeSection === 'gallery' && !focusedBayId}
+          onPrev={() => stepBay(-1)}
+          onNext={() => stepBay(1)}
+          onLookCloser={() => focusBay(activeBay)}
+        />
+      )}
 
-      {/* Frameless Live Customization Detail Panel */}
-      {focusedArtwork && (
+      {focusedBay && (
         <DetailPanel
-          artwork={focusedArtwork}
-          visible={activeSection === 'gallery' && focusedArtworkId !== null}
-          activeIndex={activeIndex}
-          totalCount={ARTWORKS.length}
-          selectedSize={artworkSizes[focusedArtwork.id] ?? 'md'}
-          selectedFrame={artworkFrames[focusedArtwork.id] ?? 'oak'}
+          artwork={focusedBay.artwork}
+          visible={activeSection === 'gallery' && focusedBayId !== null}
+          selectedSize={artworkSizes[focusedBay.artwork.id] ?? 'md'}
+          selectedFrame={
+            artworkFrames[focusedBay.artwork.id] ?? focusedBay.artwork.defaultFrame ?? 'oak'
+          }
           quantity={quantity}
           addedFeedback={addedFeedback}
           onSelectSize={handleSelectSize}
           onSelectFrame={handleSelectFrame}
           onChangeQuantity={setQuantity}
           onAddToBag={handleAddToBag}
-          onPrev={() => handleStep(-1)}
-          onNext={() => handleStep(1)}
-          onBack={() => setFocusedArtworkId(null)}
+          onPrev={() => stepBay(-1)}
+          onNext={() => stepBay(1)}
+          onBack={() => setFocusedBayId(null)}
         />
       )}
 
-      {/* Exhibition Catalog List View */}
       <ListView
         visible={activeSection === 'list'}
+        artworks={visibleArtworks}
         artworkFrames={artworkFrames}
-        onSelectArtwork={handleSelectArtwork}
-        onClose={() => setActiveSection('gallery')}
+        onSelectArtwork={(art) => focusArtworkById(art.id)}
+        onOpenAdmin={() => updateSection('admin')}
+        onClose={() => updateSection('gallery')}
       />
 
-      {/* Artists, Framing, Journal & Visit Overlays */}
       <InfoOverlays
         section={activeSection}
-        onSelectArtwork={handleSelectArtwork}
-        onClose={() => setActiveSection('gallery')}
+        artworks={visibleArtworks}
+        onSelectArtwork={(art) => focusArtworkById(art.id)}
+        onClose={() => updateSection('gallery')}
       />
 
-      {/* Slide-Over Your Bag Drawer */}
+      <AdminPage
+        visible={activeSection === 'admin'}
+        artworks={allManagedArtworks}
+        hiddenIds={hiddenSet}
+        bayCount={bays.length}
+        onAddArtwork={handleAddArtwork}
+        onUpdateArtwork={handleUpdateArtwork}
+        onDeleteArtwork={handleDeleteArtwork}
+        onToggleHidden={handleToggleHidden}
+        onMoveArtwork={handleMoveArtwork}
+        onResetDefaults={handleResetDefaults}
+        onViewIn3D={(art) => focusArtworkById(art.id)}
+        onClose={() => updateSection('gallery')}
+      />
+
       <BagDrawer
         open={bagOpen}
+        artworks={allManagedArtworks}
         items={bagItems}
         onClose={() => setBagOpen(false)}
         onUpdateQty={handleUpdateBagQty}
-        onClearBag={handleClearBag}
-        onJumpToArtwork={(id) => {
-          const found = ARTWORKS.find((a) => a.id === id)
-          if (found) handleSelectArtwork(found)
-        }}
+        onClearBag={() => setBagItems([])}
+        onJumpToArtwork={focusArtworkById}
       />
 
-      {/* Subtle keyframes for active title fade */}
       <style>{`
         @keyframes fadeUp {
           from { opacity: 0; transform: translateY(10px); }

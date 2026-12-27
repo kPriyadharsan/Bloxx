@@ -12,6 +12,11 @@ export function LoadingOverlay({ ready, progress }: LoadingOverlayProps) {
       }`}
     >
       <div className="flex flex-col items-center">
+        <img
+          src="/brand/logo.png"
+          alt="RIND logo"
+          className="mb-4 h-16 w-16 object-contain drop-shadow-[0_10px_24px_rgba(31,30,27,0.22)]"
+        />
         <span className="font-display text-[40px] uppercase tracking-[0.06em] text-[#1f1e1b]">
           RIND
         </span>

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 
-export type NavSection = 'gallery' | 'list' | 'artists' | 'framing' | 'journal' | 'visit'
+export type NavSection = 'gallery' | 'list' | 'artists' | 'framing' | 'journal' | 'visit' | 'admin'
 
 interface TopNavProps {
   activeSection: NavSection
@@ -51,20 +51,35 @@ export function TopNav({
     onSelectSection(section)
   }
 
-  return (
+    const isOverlayPage = activeSection !== 'gallery'
+
+    return (
     <>
-    <header className="pointer-events-none fixed inset-x-0 top-0 z-40 flex items-center justify-between px-5 py-5 sm:px-7 sm:py-6 md:px-9">
-      {/* Brand Wordmark */}
+    <header
+      className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex items-center justify-between px-5 py-4 transition-colors duration-200 sm:px-7 sm:py-5 md:px-9 ${
+        isOverlayPage
+          ? 'border-b border-[#1f1e1b]/10 bg-[#f4f2ee]/92 backdrop-blur-md'
+          : ''
+      }`}
+    >
+      {/* Brand Logo & Wordmark */}
       <button
         type="button"
         onClick={() => {
           setMenuOpen(false)
           onHome()
         }}
-        className="pointer-events-auto cursor-pointer font-display text-[25px] leading-none tracking-[0.04em] text-[#1f1e1b] transition-opacity duration-200 hover:opacity-70 sm:text-[29px]"
+        className="pointer-events-auto flex cursor-pointer items-center gap-2.5 text-[#1f1e1b] transition-opacity duration-200 hover:opacity-75"
         aria-label="RIND Gallery home"
       >
-        RIND
+        <img
+          src="/brand/logo.png"
+          alt="RIND logo"
+          className="h-7 w-7 shrink-0 object-contain drop-shadow-[0_2px_6px_rgba(31,30,27,0.18)] sm:h-8 sm:w-8"
+        />
+        <span className="font-display text-[24px] leading-none tracking-[0.04em] sm:text-[28px]">
+          RIND
+        </span>
       </button>
 
       {/* Right Navigation Cluster */}
@@ -96,6 +111,12 @@ export function TopNav({
             onClick={() => handleSelect('visit')}
           >
             Visit
+          </NavButton>
+          <NavButton
+            active={activeSection === 'admin'}
+            onClick={() => handleSelect('admin')}
+          >
+            Admin
           </NavButton>
           <span
             aria-hidden="true"
@@ -174,7 +195,7 @@ export function TopNav({
     {menuOpen && (
       <div className="fixed inset-x-0 top-0 z-35 border-b border-[#1f1e1b]/14 bg-[#f7f5f1]/96 px-6 pb-7 pt-20 backdrop-blur-md md:hidden">
         <div className="flex flex-col items-start gap-5">
-          {(['artists', 'framing', 'journal', 'visit'] as NavSection[]).map((sec) => (
+          {(['artists', 'framing', 'journal', 'visit', 'admin'] as NavSection[]).map((sec) => (
             <button
               key={sec}
               type="button"

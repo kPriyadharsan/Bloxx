@@ -3,27 +3,35 @@ import { useFrame } from '@react-three/fiber'
 import type { ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import { getFrameOption, getSizeOption } from '../data/artworks'
-import type { Artwork, FrameId, SizeId } from '../data/artworks'
-import { BASE_ART_HEIGHT, BASE_ART_WIDTH, getArtworkPlacement } from './curveMath'
+import type { Artwork, FrameId, SizeId, WallSide } from '../data/artworks'
+import { BASE_ART_HEIGHT, BASE_ART_WIDTH, getArtworkPlacementAtS } from './curveMath'
 import { createPlaqueTexture } from './textures'
 
-interface ArtworkFrameProps {
+export interface GalleryBayInstance {
+  bayId: string
+  bayIndex: number
+  s: number
+  wall: WallSide
   artwork: Artwork
+  isPrimary: boolean
+}
+
+interface ArtworkFrameProps {
+  bay: GalleryBayInstance
   sizeId: SizeId
   frameId: FrameId
   isFocused: boolean
   isActive: boolean
-  isAnyFocused: boolean
   texture: THREE.Texture | null
   canvasBump: THREE.Texture
   shadowTexture: THREE.Texture
   frameTextures: Record<FrameId, THREE.Texture>
-  onSelect: (artwork: Artwork) => void
-  onHoverChange?: (artworkId: string | null) => void
+  onSelectBay: (bay: GalleryBayInstance) => void
+  onHoverChange?: (bayId: string | null) => void
 }
 
 export function ArtworkFrame({
-  artwork,
+  bay,
   sizeId,
   frameId,
   isFocused,
@@ -32,12 +40,13 @@ export function ArtworkFrame({
   canvasBump,
   shadowTexture,
   frameTextures,
-  onSelect,
+  onSelectBay,
   onHoverChange,
 }: ArtworkFrameProps) {
+  const { artwork } = bay
   const placement = useMemo(
-    () => getArtworkPlacement(artwork.phi, artwork.wall),
-    [artwork.phi, artwork.wall]
+    () => getArtworkPlacementAtS(bay.s, bay.wall),
+    [bay.s, bay.wall]
   )
   const sizeOpt = useMemo(() => getSizeOption(sizeId), [sizeId])
   const frameOpt = useMemo(() => getFrameOption(frameId), [frameId])
@@ -65,16 +74,15 @@ export function ArtworkFrame({
   useEffect(() => {
     if (hovered) {
       document.body.style.cursor = 'pointer'
-      onHoverChange?.(artwork.id)
+      onHoverChange?.(bay.bayId)
     } else {
       onHoverChange?.(null)
     }
     return () => {
       if (hovered) document.body.style.cursor = 'auto'
     }
-  }, [hovered, artwork.id, onHoverChange])
+  }, [hovered, bay.bayId, onHoverChange])
 
-  // Smoothly animate live size changes & subtle hover lift
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05)
     const speed = 1 - Math.exp(-9.5 * dt)
@@ -89,14 +97,13 @@ export function ArtworkFrame({
       artGroupRef.current.position.z = currentHoverZ.current
     }
     if (shadowRef.current) {
-      // Scale shadow proportionally with artwork + slight spread when hovering
       const spread = 1.24 + currentHoverZ.current * 1.4
       shadowRef.current.scale.set(BASE_ART_WIDTH * s * spread, BASE_ART_HEIGHT * s * spread, 1)
       shadowRef.current.position.y = -0.058 * s - currentHoverZ.current * 0.4
     }
     if (plaqueRef.current) {
-      // Keep crisp gallery spacing beneath the bottom frame edge regardless of selected print size
-      const bottomEdge = -(BASE_ART_HEIGHT * s) / 2 - (frameId === 'none' ? 0 : frameOpt.moldingWidth * s)
+      const bottomEdge =
+        -(BASE_ART_HEIGHT * s) / 2 - (frameId === 'none' ? 0 : frameOpt.moldingWidth * s)
       plaqueRef.current.position.y = bottomEdge - 0.145
     }
   })
@@ -112,7 +119,7 @@ export function ArtworkFrame({
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation()
-    onSelect(artwork)
+    onSelectBay(bay)
   }
 
   return (
@@ -159,7 +166,7 @@ export function ArtworkFrame({
           />
         </mesh>
 
-        {/* Primary impasto painting surface — keyed on texture UUID so R3F compiles USE_MAP immediately after async load */}
+        {/* Primary painting surface — keyed on texture UUID so async uploads & built-ins bind USE_MAP immediately */}
         <mesh position={[0, 0, canvasZ + 0.002]} receiveShadow>
           <planeGeometry args={[w, h]} />
           <meshStandardMaterial
@@ -173,10 +180,9 @@ export function ArtworkFrame({
           />
         </mesh>
 
-        {/* Architectural beveled 4-sided molding frame (live swaps wood / brass / black / white) */}
+        {/* Architectural beveled 4-sided molding frame */}
         {!isFrameless && (
           <group>
-            {/* Top molding rail */}
             <mesh position={[0, h / 2 + m / 2, d / 2 - 0.004]} castShadow receiveShadow>
               <boxGeometry args={[w + m * 2, m, d]} />
               <meshStandardMaterial
@@ -186,7 +192,6 @@ export function ArtworkFrame({
                 envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
               />
             </mesh>
-            {/* Bottom molding rail */}
             <mesh position={[0, -(h / 2 + m / 2), d / 2 - 0.004]} castShadow receiveShadow>
               <boxGeometry args={[w + m * 2, m, d]} />
               <meshStandardMaterial
@@ -196,7 +201,6 @@ export function ArtworkFrame({
                 envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
               />
             </mesh>
-            {/* Left molding rail */}
             <mesh position={[-(w / 2 + m / 2), 0, d / 2 - 0.004]} castShadow receiveShadow>
               <boxGeometry args={[m, h, d]} />
               <meshStandardMaterial
@@ -206,7 +210,6 @@ export function ArtworkFrame({
                 envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
               />
             </mesh>
-            {/* Right molding rail */}
             <mesh position={[w / 2 + m / 2, 0, d / 2 - 0.004]} castShadow receiveShadow>
               <boxGeometry args={[m, h, d]} />
               <meshStandardMaterial
@@ -216,7 +219,7 @@ export function ArtworkFrame({
                 envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
               />
             </mesh>
-            {/* Subtle dark inner rabbet shadow lip for museum framing depth */}
+            {/* Subtle dark inner rabbet shadow lip */}
             <mesh position={[0, h / 2 - 0.005, canvasZ + 0.004]}>
               <planeGeometry args={[w, 0.016]} />
               <meshBasicMaterial color="#191614" transparent opacity={0.28} depthWrite={false} />

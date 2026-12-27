@@ -4,6 +4,7 @@ interface CorridorHUDProps {
   artwork: Artwork
   activeIndex: number
   totalCount: number
+  zoneName: string
   visible: boolean
   onPrev: () => void
   onNext: () => void
@@ -14,6 +15,7 @@ export function CorridorHUD({
   artwork,
   activeIndex,
   totalCount,
+  zoneName,
   visible,
   onPrev,
   onNext,
@@ -41,6 +43,9 @@ export function CorridorHUD({
           <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-[10.5px] tracking-[0.14em] text-[#3d3a35]/80 uppercase">
             <span>{artwork.artist}</span>
             <span className="tabular-nums">From ${artwork.basePrice}</span>
+            <span className="text-[#5d5851]/70 tabular-nums">
+              {zoneName} · {String(activeIndex + 1).padStart(2, '0')}/{String(totalCount).padStart(2, '0')}
+            </span>
           </div>
         </button>
       </div>
@@ -51,7 +56,6 @@ export function CorridorHUD({
           <button
             type="button"
             onClick={onPrev}
-            disabled={activeIndex <= 0}
             aria-label="Previous painting"
             className="gallery-circle-btn"
           >
@@ -73,7 +77,6 @@ export function CorridorHUD({
           <button
             type="button"
             onClick={onNext}
-            disabled={activeIndex >= totalCount - 1}
             aria-label="Next painting"
             className="gallery-circle-btn"
           >

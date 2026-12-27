@@ -2,78 +2,396 @@ import * as THREE from 'three'
 import type { WallSide } from '../data/artworks'
 
 /**
- * Analytic circular-arc gallery corridor geometry.
- * Centerline arc runs around (-ARC_RADIUS, 0, 0) with radius ARC_RADIUS.
- * Walking with increasing phi curves smoothly LEFT toward -X, -Z.
+ * Closed asymmetric 8-segment architectural museum loop (~118 m centerline perimeter).
+ * Combines long flat straight pavilion naves, a crisp diagonal bevel wing,
+ * sharp 4.8 m architectural turns, medium rounded shoulders, and a sweeping 10.2 m curved rotunda.
+ *
+ * Orientation: Counter-clockwise in XZ (+X right, -Z forward), so unit right = tangent x up
+ * ALWAYS points outward toward the outer (right) perimeter wall.
  */
-export const ARC_RADIUS = 20.5
 export const HALF_WIDTH = 3.55
-export const WALL_HEIGHT = 4.55
-
-export const R_OUTER = ARC_RADIUS + HALF_WIDTH // Right concave wall (24.05 m)
-export const R_INNER = ARC_RADIUS - HALF_WIDTH // Left convex wall (16.95 m)
-
-/** Total curved gallery sweep angle (radians) */
-export const PHI_START = -0.32
-export const PHI_END = 1.56
-export const PHI_SPAN = PHI_END - PHI_START
-
-/** Default hanging dimensions for 60 x 75 cm (4:5 aspect) in world meters */
+export const WALL_HEIGHT = 4.65
 export const BASE_ART_WIDTH = 1.42
 export const BASE_ART_HEIGHT = 1.775
-export const ART_CENTER_Y = 1.88
-
+export const ART_CENTER_Y = 1.9
 export const CORRIDOR_CAM_Y = 1.62
 
-/** Convert centerline angle phi to point on arc at a given radius */
-export function arcPoint(phi: number, radius: number = ARC_RADIUS, y = 0): THREE.Vector3 {
-  return new THREE.Vector3(-ARC_RADIUS + radius * Math.cos(phi), y, -radius * Math.sin(phi))
+interface LoopVertex {
+  x: number
+  z: number
+  radius: number
+  cornerLabel: string
+  edgeLabel: string
+  edgeStyle: 'straight' | 'bevel' | 'sweeping'
 }
 
-/** Unit forward tangent vector along the corridor (direction of increasing phi) */
-export function arcTangent(phi: number): THREE.Vector3 {
-  return new THREE.Vector3(-Math.sin(phi), 0, -Math.cos(phi)).normalize()
+// Each corner has a deliberately different fillet radius & turn angle so walking feels distinct at every turn!
+const LOOP_VERTICES: LoopVertex[] = [
+  { x: 16, z: 13, radius: 6.4, cornerLabel: 'South-East Turn', edgeLabel: 'East Nave', edgeStyle: 'straight' },
+  { x: 16, z: -9, radius: 4.8, cornerLabel: 'North-East Corner', edgeLabel: 'Bevel Gallery', edgeStyle: 'bevel' },
+  { x: 9, z: -17, radius: 4.9, cornerLabel: 'Bevel Edge Turn', edgeLabel: 'North Gallery', edgeStyle: 'straight' },
+  { x: -11, z: -17, radius: 10.2, cornerLabel: 'North-West Rotunda', edgeLabel: 'West Shoulder', edgeStyle: 'sweeping' },
+  { x: -20, z: -6, radius: 6.8, cornerLabel: 'West Bend', edgeLabel: 'West Cloister', edgeStyle: 'straight' },
+  { x: -20, z: 9, radius: 4.8, cornerLabel: 'South-West Corner', edgeLabel: 'South-West Wing', edgeStyle: 'bevel' },
+  { x: -11, z: 16, radius: 8.2, cornerLabel: 'South Curve', edgeLabel: 'South Gallery', edgeStyle: 'straight' },
+  { x: 7, z: 16, radius: 5.8, cornerLabel: 'East Return Edge', edgeLabel: 'Entry Promenade', edgeStyle: 'bevel' },
+]
+
+interface StraightSegment {
+  kind: 'straight'
+  sStart: number
+  sEnd: number
+  length: number
+  p0: THREE.Vector2
+  p1: THREE.Vector2
+  tangent: THREE.Vector2
+  right: THREE.Vector2
+  label: string
+  style: 'straight' | 'bevel' | 'sweeping'
+  cornerIdx: number
 }
 
-/** Unit radial vector pointing from corridor center toward the RIGHT (outer) wall */
-export function arcRight(phi: number): THREE.Vector3 {
-  return new THREE.Vector3(Math.cos(phi), 0, -Math.sin(phi)).normalize()
+interface ArcSegment {
+  kind: 'arc'
+  sStart: number
+  sEnd: number
+  length: number
+  center: THREE.Vector2
+  radius: number
+  angStart: number
+  angDelta: number // signed: +CCW, -CW in math (x, z) plane
+  turnSign: number // +1 turning left (right wall is outer), -1 turning right
+  label: string
+  cornerIdx: number
+}
+
+type LoopSegment = StraightSegment | ArcSegment
+
+export interface LoopSample {
+  position: THREE.Vector3
+  tangent: THREE.Vector3
+  right: THREE.Vector3
+  curvature: number // 0 on straights, signed 1/R on corners
+  isCorner: boolean
+  segmentKind: 'straight' | 'arc'
+  zoneName: string
+  /** True right at architectural corner/straightaway transitions (for pilasters & reveals) */
+  edgeStyle: 'straight' | 'bevel' | 'sweeping' | 'corner'
+}
+
+export interface WallTransitionEdge {
+  s: number
+  position: THREE.Vector3
+  right: THREE.Vector3
+  tangent: THREE.Vector3
+  rotationY: number
+  style: 'straight' | 'corner'
+}
+
+function buildLoopSegments(): {
+  segments: LoopSegment[]
+  totalLength: number
+  transitions: WallTransitionEdge[]
+} {
+  const n = LOOP_VERTICES.length
+  const cornerData: {
+    tIn: THREE.Vector2
+    tOut: THREE.Vector2
+    center: THREE.Vector2
+    angStart: number
+    angDelta: number
+    turnSign: number
+    arcLen: number
+    radius: number
+    label: string
+  }[] = []
+
+  for (let i = 0; i < n; i++) {
+    const prev = LOOP_VERTICES[(i - 1 + n) % n]
+    const cur = LOOP_VERTICES[i]
+    const next = LOOP_VERTICES[(i + 1) % n]
+
+    const vIn = new THREE.Vector2(cur.x - prev.x, cur.z - prev.z).normalize()
+    const vOut = new THREE.Vector2(next.x - cur.x, next.z - cur.z).normalize()
+    // Reverse incoming direction to measure interior angle between edges at vertex
+    const dBack = vIn.clone().negate()
+    const interiorAng = Math.acos(THREE.MathUtils.clamp(dBack.dot(vOut), -1, 1))
+    const trim = cur.radius / Math.tan(interiorAng / 2)
+
+    const pCur = new THREE.Vector2(cur.x, cur.z)
+    const tIn = pCur.clone().addScaledVector(vIn, -trim)
+    const tOut = pCur.clone().addScaledVector(vOut, trim)
+
+    // In XZ coordinates (x right, z down in top-down plan):
+    // Forward v = (vx, vz). Right normal = (-vz, vx)? Wait check cross((vx,0,vz), (0,1,0)):
+    // (vx,0,vz) x (0,1,0) = (-vz, 0, vx)!
+    // Test v = (0, -1) (heading -Z): (-(-1), 0, 0) = (+1, 0, 0) (+X, RIGHT!). Correct!
+    const rightIn = new THREE.Vector2(-vIn.y, vIn.x)
+    const rightOut = new THREE.Vector2(-vOut.y, vOut.x)
+
+    // 2D cross(vIn, vOut) in (x, z): vIn.x*vOut.z - vIn.z*vOut.x
+    // Test East->North turn: vIn=(0,-1), vOut=(-1,0) => cross = 0 - (-1)(-1) = -1 (left turn -> center lies along -rightIn!)
+    const cross = vIn.x * vOut.y - vIn.y * vOut.x
+    const centerSide = cross < 0 ? -1 : 1
+    const center = tIn.clone().addScaledVector(rightIn, centerSide * cur.radius)
+
+    const a0 = Math.atan2(tIn.y - center.y, tIn.x - center.x)
+    const a1 = Math.atan2(tOut.y - center.y, tOut.x - center.x)
+    let da = a1 - a0
+    while (da <= -Math.PI) da += Math.PI * 2
+    while (da > Math.PI) da -= Math.PI * 2
+
+    cornerData.push({
+      tIn,
+      tOut,
+      center,
+      angStart: a0,
+      angDelta: da,
+      turnSign: cross < 0 ? 1 : -1,
+      arcLen: Math.abs(da) * cur.radius,
+      radius: cur.radius,
+      label: cur.cornerLabel,
+    })
+
+    // Sanity check tangent normal alignment
+    void rightOut
+  }
+
+  const segments: LoopSegment[] = []
+  const transitions: WallTransitionEdge[] = []
+  let s = 0
+
+  for (let i = 0; i < n; i++) {
+    const c = cornerData[i]
+    const nextC = cornerData[(i + 1) % n]
+    const vert = LOOP_VERTICES[i]
+
+    // Corner arc segment
+    segments.push({
+      kind: 'arc',
+      sStart: s,
+      sEnd: s + c.arcLen,
+      length: c.arcLen,
+      center: c.center,
+      radius: c.radius,
+      angStart: c.angStart,
+      angDelta: c.angDelta,
+      turnSign: c.turnSign,
+      label: c.label,
+      cornerIdx: i,
+    })
+    s += c.arcLen
+
+    // Record architectural transition pilaster edge leaving corner
+    transitions.push({
+      s,
+      position: new THREE.Vector3(),
+      right: new THREE.Vector3(),
+      tangent: new THREE.Vector3(),
+      rotationY: 0,
+      style: 'corner',
+    })
+
+    // Straight wall segment from c.tOut to nextC.tIn
+    const edgeVec = nextC.tIn.clone().sub(c.tOut)
+    const edgeLen = edgeVec.length()
+    if (edgeLen > 0.05) {
+      const tangent = edgeVec.clone().normalize()
+      const right = new THREE.Vector2(-tangent.y, tangent.x)
+      segments.push({
+        kind: 'straight',
+        sStart: s,
+        sEnd: s + edgeLen,
+        length: edgeLen,
+        p0: c.tOut.clone(),
+        p1: nextC.tIn.clone(),
+        tangent,
+        right,
+        label: vert.edgeLabel,
+        style: vert.edgeStyle,
+        cornerIdx: i,
+      })
+      s += edgeLen
+
+      // Record transition entering next corner
+      transitions.push({
+        s,
+        position: new THREE.Vector3(),
+        right: new THREE.Vector3(),
+        tangent: new THREE.Vector3(),
+        rotationY: 0,
+        style: 'straight',
+      })
+    }
+  }
+
+  return { segments, totalLength: s, transitions }
+}
+
+const LOOP_DATA = buildLoopSegments()
+const SEGMENTS = LOOP_DATA.segments
+export const LOOP_LENGTH = LOOP_DATA.totalLength
+
+// Start viewing near the grand East Nave -> North-East Bevel -> North Gallery -> NW Rotunda!
+export const HERO_START_S = 14.0
+
+/** Wrap any unbounded loop coordinate cleanly into [0, LOOP_LENGTH) */
+export function wrapS(s: number): number {
+  const m = s % LOOP_LENGTH
+  return m < 0 ? m + LOOP_LENGTH : m
+}
+
+/** Shortest signed arc-length delta from a to b around the closed loop */
+export function loopDelta(a: number, b: number): number {
+  const diff = (b - a) % LOOP_LENGTH
+  if (diff > LOOP_LENGTH * 0.5) return diff - LOOP_LENGTH
+  if (diff < -LOOP_LENGTH * 0.5) return diff + LOOP_LENGTH
+  return diff
+}
+
+/** Sample centerline point, tangent, outward right normal, curvature & zone label at loop distance s */
+export function sampleLoop(rawS: number): LoopSample {
+  const s = wrapS(rawS)
+  let seg = SEGMENTS[SEGMENTS.length - 1]
+  for (let i = 0; i < SEGMENTS.length; i++) {
+    if (s >= SEGMENTS[i].sStart && s < SEGMENTS[i].sEnd) {
+      seg = SEGMENTS[i]
+      break
+    }
+  }
+
+  if (seg.kind === 'straight') {
+    const t = seg.length > 0 ? (s - seg.sStart) / seg.length : 0
+    const x = THREE.MathUtils.lerp(seg.p0.x, seg.p1.x, t)
+    const z = THREE.MathUtils.lerp(seg.p0.y, seg.p1.y, t)
+    return {
+      position: new THREE.Vector3(x, 0, z),
+      tangent: new THREE.Vector3(seg.tangent.x, 0, seg.tangent.y),
+      right: new THREE.Vector3(seg.right.x, 0, seg.right.y),
+      curvature: 0,
+      isCorner: false,
+      segmentKind: 'straight',
+      zoneName: seg.label,
+      edgeStyle: seg.style,
+    }
+  }
+
+  const t = seg.length > 0 ? (s - seg.sStart) / seg.length : 0
+  const ang = seg.angStart + seg.angDelta * t
+  const x = seg.center.x + Math.cos(ang) * seg.radius
+  const z = seg.center.y + Math.sin(ang) * seg.radius
+
+  // Derivative with respect to ang scaled by sign(angDelta)
+  const dir = seg.angDelta >= 0 ? 1 : -1
+  const tx = -Math.sin(ang) * dir
+  const tz = Math.cos(ang) * dir
+  const tangent = new THREE.Vector3(tx, 0, tz).normalize()
+  // Right normal = (-tz, 0, tx) = tangent x up
+  const right = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize()
+
+  return {
+    position: new THREE.Vector3(x, 0, z),
+    tangent,
+    right,
+    curvature: (1 / seg.radius) * seg.turnSign,
+    isCorner: true,
+    segmentKind: 'arc',
+    zoneName: seg.label,
+    edgeStyle: 'corner',
+  }
+}
+
+// Fill exact world coordinates for architectural corner/straightaway pilasters
+export const WALL_TRANSITIONS: WallTransitionEdge[] = LOOP_DATA.transitions.map((tr) => {
+  const sample = sampleLoop(tr.s)
+  return {
+    ...tr,
+    position: sample.position,
+    right: sample.right,
+    tangent: sample.tangent,
+    rotationY: Math.atan2(sample.tangent.x, sample.tangent.z),
+  }
+})
+
+/** Precompute cumulative perimeter arc lengths for outer & inner walls (used by seamless GLSL shader) */
+const WALL_LOOKUP_SAMPLES = 720
+const outerWallU: number[] = new Array(WALL_LOOKUP_SAMPLES + 1).fill(0)
+const innerWallU: number[] = new Array(WALL_LOOKUP_SAMPLES + 1).fill(0)
+
+{
+  let prevO = sampleLoop(0).position.clone().addScaledVector(sampleLoop(0).right, HALF_WIDTH)
+  let prevI = sampleLoop(0).position.clone().addScaledVector(sampleLoop(0).right, -HALF_WIDTH)
+  for (let i = 1; i <= WALL_LOOKUP_SAMPLES; i++) {
+    const smp = sampleLoop((i / WALL_LOOKUP_SAMPLES) * LOOP_LENGTH)
+    const curO = smp.position.clone().addScaledVector(smp.right, HALF_WIDTH)
+    const curI = smp.position.clone().addScaledVector(smp.right, -HALF_WIDTH)
+    outerWallU[i] = outerWallU[i - 1] + curO.distanceTo(prevO)
+    innerWallU[i] = innerWallU[i - 1] + curI.distanceTo(prevI)
+    prevO = curO
+    prevI = curI
+  }
+}
+
+export const OUTER_WALL_LENGTH = outerWallU[WALL_LOOKUP_SAMPLES]
+export const INNER_WALL_LENGTH = innerWallU[WALL_LOOKUP_SAMPLES]
+
+export function loopSToWallU(rawS: number, wall: WallSide): number {
+  const s = wrapS(rawS)
+  const f = (s / LOOP_LENGTH) * WALL_LOOKUP_SAMPLES
+  const i0 = Math.floor(f)
+  const i1 = Math.min(WALL_LOOKUP_SAMPLES, i0 + 1)
+  const frac = f - i0
+  const arr = wall === 'right' ? outerWallU : innerWallU
+  return THREE.MathUtils.lerp(arr[i0], arr[i1], frac)
 }
 
 export interface WallPlacement {
   position: THREE.Vector3
-  /** Unit normal pointing INTO the corridor from the wall face */
   normal: THREE.Vector3
-  /** Tangent pointing to the viewer's RIGHT when facing the artwork straight-on */
   viewerRight: THREE.Vector3
-  /** Y-axis Euler rotation so mesh local +Z faces inward along normal */
   rotationY: number
-  wallRadius: number
+  wallU: number
+  zoneName: string
 }
 
-export function getArtworkPlacement(phi: number, wall: WallSide): WallPlacement {
-  const right = arcRight(phi)
+export function getArtworkPlacementAtS(rawS: number, wall: WallSide): WallPlacement {
+  const sample = sampleLoop(rawS)
   if (wall === 'right') {
-    const wallRadius = R_OUTER
-    // Offset slightly inward from concave wall so frame corners clear the curve cleanly
-    const position = arcPoint(phi, wallRadius - 0.032, ART_CENTER_Y)
-    const normal = right.clone().negate()
-    // When facing a right-wall artwork (looking along +right), viewer's right is -tangent (Wait: +right x +up = ?
-    // Check: facing direction = -normal = +right = (cos,0,-sin). viewerRight = facing x up = (cos,0,-sin) x (0,1,0) = (sin,0,cos) = -tangent.
-    // Let's double check at phi=0: facing (+1,0,0), up (0,1,0), viewer's right is (+Z)=(0,0,1)=-tangent. Correct!
-    const viewerRight = arcTangent(phi).negate()
-    const rotationY = phi - Math.PI / 2
-    return { position, normal, viewerRight, rotationY, wallRadius }
+    // Slightly pull inward on curved corners to prevent frame edges clipping concave wall
+    const sagOffset = Math.abs(sample.curvature) > 0.01 ? 0.042 : 0.022
+    const position = sample.position
+      .clone()
+      .addScaledVector(sample.right, HALF_WIDTH - sagOffset)
+      .setY(ART_CENTER_Y)
+    const normal = sample.right.clone().negate()
+    const viewerRight = sample.tangent.clone().negate()
+    const rotationY = Math.atan2(normal.x, normal.z)
+    return {
+      position,
+      normal,
+      viewerRight,
+      rotationY,
+      wallU: loopSToWallU(rawS, 'right'),
+      zoneName: sample.zoneName,
+    }
   } else {
-    const wallRadius = R_INNER
-    // Sit almost flush against convex inner wall so grazing angles never reveal a floating edge gap
-    const position = arcPoint(phi, wallRadius + 0.008, ART_CENTER_Y)
-    const normal = right.clone()
-    // Facing direction = -normal = -right = (-cos,0,sin). viewerRight = facing x up = (-sin,0,-cos) = +tangent.
-    // Check at phi=0: facing (-1,0,0), up (0,1,0), viewer's right is (-Z)=(0,0,-1)=+tangent. Correct!
-    const viewerRight = arcTangent(phi)
-    const rotationY = phi + Math.PI / 2
-    return { position, normal, viewerRight, rotationY, wallRadius }
+    // Sit almost flush against convex inner corners so grazing sightlines stay solid
+    const sagOffset = Math.abs(sample.curvature) > 0.01 ? 0.014 : 0.022
+    const position = sample.position
+      .clone()
+      .addScaledVector(sample.right, -(HALF_WIDTH - sagOffset))
+      .setY(ART_CENTER_Y)
+    const normal = sample.right.clone()
+    const viewerRight = sample.tangent.clone()
+    const rotationY = Math.atan2(normal.x, normal.z)
+    return {
+      position,
+      normal,
+      viewerRight,
+      rotationY,
+      wallU: loopSToWallU(rawS, 'left'),
+      zoneName: sample.zoneName,
+    }
   }
 }
 
@@ -82,59 +400,52 @@ export interface CameraPose {
   lookAt: THREE.Vector3
 }
 
-/**
- * Compute smooth corridor walkthrough camera pose for a continuous artwork index t ∈ [0, count - 1].
- * Keeps camera framed cleanly inside the curved two-wall gallery showing sweeping rows ahead.
- */
-export function getCorridorCameraPose(
-  phi: number,
-  activeWallBias: number, // -1 (left) to +1 (right)
+export function getCorridorCameraPoseAtS(
+  rawS: number,
+  activeWallBias: number,
   aspect: number
 ): CameraPose {
-  // Stand slightly behind the hero artwork so it frames boldly in the foreground right (ref_00 composition)
   const isNarrow = aspect < 0.85
-  const camBackPhi = isNarrow ? 0.28 : 0.275
-  const camPhi = phi - camBackPhi
+  const camBack = isNarrow ? 5.8 : 6.1
+  const camS = rawS - camBack
+  const camSample = sampleLoop(camS)
 
-  // Keep camera slightly left of centerline for dramatic sweeping right-wall vistas
-  const lateralOffset = THREE.MathUtils.clamp(-activeWallBias * 0.56 - 0.14, -1.0, 0.9)
-  const camRadius = ARC_RADIUS + lateralOffset
+  const lateralOffset = THREE.MathUtils.clamp(-activeWallBias * 0.56 - 0.14, -1.05, 0.9)
+  const position = camSample.position
+    .clone()
+    .addScaledVector(camSample.right, lateralOffset)
+    .setY(isNarrow ? 1.66 : CORRIDOR_CAM_Y)
 
-  const position = arcPoint(camPhi, camRadius, isNarrow ? 1.66 : CORRIDOR_CAM_Y)
-
-  // Look generously down the curving gallery while gently leaning toward the active wall
-  const lookAheadPhi = camPhi + (isNarrow ? 0.36 : 0.45)
-  const lookLateral = THREE.MathUtils.clamp(activeWallBias * 0.78 + 0.28, -1.05, 1.35)
-  const lookAt = arcPoint(lookAheadPhi, ARC_RADIUS + lookLateral, 1.78)
+  const lookAheadS = camS + (isNarrow ? 8.2 : 10.6)
+  const lookSample = sampleLoop(lookAheadS)
+  const lookLateral = THREE.MathUtils.clamp(activeWallBias * 0.72 + 0.28, -1.1, 1.35)
+  const lookAt = lookSample.position
+    .clone()
+    .addScaledVector(lookSample.right, lookLateral)
+    .setY(1.78)
 
   return { position, lookAt }
 }
 
-/**
- * Compute exact front-on focus camera pose for inspecting a clicked artwork.
- * On desktop/landscape, shifts the lookAt target right along viewerRight so the artwork
- * rests cleanly left-of-center (~36% viewport X), leaving open tinted wall for the detail panel.
- */
-export function getFocusCameraPose(
-  phi: number,
+export function getFocusCameraPoseAtS(
+  rawS: number,
   wall: WallSide,
   scale: number,
   aspect: number,
   fovDeg: number
 ): CameraPose {
-  const placement = getArtworkPlacement(phi, wall)
+  const placement = getArtworkPlacementAtS(rawS, wall)
   const fovRad = THREE.MathUtils.degToRad(fovDeg)
   const isMobilePortrait = aspect < 0.85
   const isTablet = aspect >= 0.85 && aspect < 1.12
 
-  const artHeight = BASE_ART_HEIGHT * scale + 0.22 // include frame & plaque margin
+  const artHeight = BASE_ART_HEIGHT * scale + 0.22
   const artWidth = BASE_ART_WIDTH * scale + 0.22
 
   if (isMobilePortrait) {
-    // Frame entire painting + wall plaque cleanly in the upper 46% above the bottom detail sheet
     const distV = (artHeight * 0.5) / (Math.tan(fovRad / 2) * 0.42)
     const distH = (artWidth * 0.5) / (Math.tan(fovRad / 2) * aspect * 0.66)
-    const dist = Math.max(distV, distH, 4.1)
+    const dist = Math.max(distV, distH, 4.0)
     const verticalShift = -artHeight * 0.54
     const target = placement.position.clone().add(new THREE.Vector3(0, verticalShift, 0))
     const position = target
@@ -144,66 +455,63 @@ export function getFocusCameraPose(
     return { position, lookAt: target }
   }
 
-  // Landscape desktop / laptop / tablet: painting sits cleanly left of center with zero neighboring frame bleed
   const desiredHeightFrac = isTablet ? 0.62 : 0.68
   const distV = (artHeight * 0.5) / (Math.tan(fovRad / 2) * desiredHeightFrac)
   const distH = (artWidth * 0.5) / (Math.tan(fovRad / 2) * aspect * 0.34)
   const dist = THREE.MathUtils.clamp(Math.max(distV, distH), 2.65, 3.85)
 
   const halfVisibleW = dist * Math.tan(fovRad / 2) * aspect
-  // Shift lookAt rightward so painting appears left-of-center while keeping calm empty wall behind DetailPanel
   const shiftRight = halfVisibleW * (isTablet ? 0.32 : 0.34)
 
   const target = placement.position
     .clone()
     .addScaledVector(placement.viewerRight, shiftRight)
     .add(new THREE.Vector3(0, -0.04, 0))
-
   const position = target.clone().addScaledVector(placement.normal, dist)
 
   return { position, lookAt: target }
 }
 
 /**
- * Create a curved wall cylinder band geometry covering [phiStart, phiEnd] at exact radius R.
- * Normals face cleanly inward (right wall) or outward (left wall).
+ * Generates closed looping curved/cornered wall geometry parameterized by exact perimeter wallU!
+ * UV.x = cumulative wall meters [0 .. totalWallLen], UV.y = vertical wall height [0 .. height].
  */
-export function createCurvedWallGeometry(
-  radius: number,
+export function createLoopWallGeometry(
+  offsetRight: number,
   height: number,
-  phiStart: number,
-  phiEnd: number,
+  yBase: number,
   segments: number,
-  faceInward: boolean
+  faceInwardRight: boolean // true for right wall (normal = -right), false for left wall (normal = +right)
 ): THREE.BufferGeometry {
   const positions: number[] = []
   const normals: number[] = []
   const uvs: number[] = []
   const indices: number[] = []
 
-  const arcLen = Math.abs(phiEnd - phiStart) * radius
+  let cumU = 0
+  let prevX = 0
+  let prevZ = 0
 
   for (let i = 0; i <= segments; i++) {
-    const t = i / segments
-    const phi = phiStart + (phiEnd - phiStart) * t
-    const cos = Math.cos(phi)
-    const sin = Math.sin(phi)
+    const s = (i / segments) * LOOP_LENGTH
+    const smp = sampleLoop(s)
+    const x = smp.position.x + smp.right.x * offsetRight
+    const z = smp.position.z + smp.right.z * offsetRight
 
-    const x = -ARC_RADIUS + radius * cos
-    const z = -radius * sin
-    const nx = faceInward ? -cos : cos
-    const nz = faceInward ? sin : -sin
-    const u = t * arcLen
+    if (i > 0) cumU += Math.hypot(x - prevX, z - prevZ)
+    prevX = x
+    prevZ = z
 
-    // Bottom vertex (y = 0)
-    positions.push(x, 0, z)
+    const nx = faceInwardRight ? -smp.right.x : smp.right.x
+    const nz = faceInwardRight ? -smp.right.z : smp.right.z
+
+    positions.push(x, yBase, z)
     normals.push(nx, 0, nz)
-    uvs.push(u, 0)
+    uvs.push(cumU, yBase)
 
-    // Top vertex (y = height)
-    positions.push(x, height, z)
+    positions.push(x, yBase + height, z)
     normals.push(nx, 0, nz)
-    uvs.push(u, height)
+    uvs.push(cumU, yBase + height)
   }
 
   for (let i = 0; i < segments; i++) {
@@ -211,12 +519,12 @@ export function createCurvedWallGeometry(
     const b = a + 1
     const c = a + 2
     const d = a + 3
-    if (faceInward) {
-      // Right outer wall: normal must point along +Y x +tangent = -N_out (into corridor)
+    if (faceInwardRight) {
+      // Right outer wall: +Y x +tangent = -right (facing inward)
       indices.push(a, b, c)
       indices.push(b, d, c)
     } else {
-      // Left inner wall: normal must point along +tangent x +Y = +N_out (into corridor)
+      // Left inner wall: +tangent x +Y = +right (facing inward)
       indices.push(a, c, b)
       indices.push(b, c, d)
     }
@@ -231,14 +539,12 @@ export function createCurvedWallGeometry(
 }
 
 /**
- * Create curved floor or ceiling ribbon geometry between R_INNER and R_OUTER.
+ * Generates closed looping floor, ceiling soffit, or skylight ribbon between two lateral offsets.
  */
-export function createCurvedRibbonGeometry(
-  rInner: number,
-  rOuter: number,
+export function createLoopRibbonGeometry(
+  offsetLeft: number,
+  offsetRight: number,
   y: number,
-  phiStart: number,
-  phiEnd: number,
   segments: number,
   faceUp: boolean
 ): THREE.BufferGeometry {
@@ -247,26 +553,25 @@ export function createCurvedRibbonGeometry(
   const uvs: number[] = []
   const indices: number[] = []
 
-  const arcLen = Math.abs(phiEnd - phiStart) * ARC_RADIUS
-  const width = rOuter - rInner
+  const width = offsetRight - offsetLeft
   const ny = faceUp ? 1 : -1
 
   for (let i = 0; i <= segments; i++) {
-    const t = i / segments
-    const phi = phiStart + (phiEnd - phiStart) * t
-    const cos = Math.cos(phi)
-    const sin = Math.sin(phi)
-    const u = t * arcLen
+    const s = (i / segments) * LOOP_LENGTH
+    const smp = sampleLoop(s)
 
-    // Inner edge
-    positions.push(-ARC_RADIUS + rInner * cos, y, -rInner * sin)
-    normals.push(0, ny, 0)
-    uvs.push(u, 0)
+    const lx = smp.position.x + smp.right.x * offsetLeft
+    const lz = smp.position.z + smp.right.z * offsetLeft
+    const rx = smp.position.x + smp.right.x * offsetRight
+    const rz = smp.position.z + smp.right.z * offsetRight
 
-    // Outer edge
-    positions.push(-ARC_RADIUS + rOuter * cos, y, -rOuter * sin)
+    positions.push(lx, y, lz)
     normals.push(0, ny, 0)
-    uvs.push(u, width)
+    uvs.push(s, 0)
+
+    positions.push(rx, y, rz)
+    normals.push(0, ny, 0)
+    uvs.push(s, width)
   }
 
   for (let i = 0; i < segments; i++) {
@@ -275,11 +580,9 @@ export function createCurvedRibbonGeometry(
     const c = a + 2
     const d = a + 3
     if (faceUp) {
-      // Floor: (b - a) x (c - a) = +N_out x +tangent = +Y
       indices.push(a, b, c)
       indices.push(b, d, c)
     } else {
-      // Ceiling / skylight: normal = -Y (facing down into corridor)
       indices.push(a, c, b)
       indices.push(b, c, d)
     }
@@ -291,4 +594,106 @@ export function createCurvedRibbonGeometry(
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
   geo.setIndex(indices)
   return geo
+}
+
+/**
+ * Generates ceiling skylight ribs along curved arcs and linear structural soffit beams along straight wings,
+ * so ceiling rhythm varies distinctly around corners & straights!
+ */
+export interface CeilingBeamSpec {
+  position: THREE.Vector3
+  rotationY: number
+  width: number
+  height: number
+  depth: number
+  key: string
+}
+
+export function buildCeilingBeams(): CeilingBeamSpec[] {
+  const beams: CeilingBeamSpec[] = []
+  let idx = 0
+
+  for (const seg of SEGMENTS) {
+    if (seg.kind === 'arc') {
+      // Sleek radial louver slats across curved skylight corners
+      const count = Math.max(3, Math.round(seg.length / 1.45))
+      for (let i = 0; i <= count; i++) {
+        const s = seg.sStart + (i / count) * seg.length
+        const smp = sampleLoop(s)
+        const rotY = Math.atan2(smp.tangent.x, smp.tangent.z)
+        beams.push({
+          position: new THREE.Vector3(smp.position.x, WALL_HEIGHT + 0.14, smp.position.z),
+          rotationY: rotY,
+          width: 4.5,
+          height: 0.24,
+          depth: 0.2,
+          key: `arc-beam-${idx++}`,
+        })
+      }
+    } else {
+      // Wider architectural gallery bays down straight pavilion wings & diagonal bevels
+      const spacing = seg.style === 'bevel' ? 3.2 : 4.2
+      const count = Math.max(2, Math.round(seg.length / spacing))
+      for (let i = 1; i < count; i++) {
+        const s = seg.sStart + (i / count) * seg.length
+        const smp = sampleLoop(s)
+        const rotY = Math.atan2(smp.tangent.x, smp.tangent.z)
+        beams.push({
+          position: new THREE.Vector3(smp.position.x, WALL_HEIGHT + 0.18, smp.position.z),
+          rotationY: rotY,
+          width: 4.55,
+          height: 0.34,
+          depth: seg.style === 'bevel' ? 0.36 : 0.28,
+          key: `str-beam-${idx++}`,
+        })
+      }
+    }
+  }
+
+  return beams
+}
+
+/**
+ * Generates curated gallery hanging bays around the full 118 m closed loop.
+ * - Outer wall gets lush rhythmic bays (~4.5–5.2 m apart) along both straights & curves.
+ * - Inner wall gets curated staggered bays strictly on straights/gentle edges (avoiding sharp tight inner corners!).
+ */
+export interface HangingBay {
+  bayIndex: number
+  s: number
+  wall: WallSide
+}
+
+export function buildHangingBays(totalArtworks: number): HangingBay[] {
+  const outerCount = Math.max(18, Math.min(28, Math.max(22, totalArtworks)))
+  const rawBays: { s: number; wall: WallSide }[] = []
+
+  // Outer wall bays evenly distributed around the entire 118 m circuit
+  for (let i = 0; i < outerCount; i++) {
+    const s = wrapS(HERO_START_S + (i / outerCount) * LOOP_LENGTH)
+    rawBays.push({ s, wall: 'right' })
+  }
+
+  // Inner wall bays strictly on flat/gentle stretches (curvature magnitude <= 0.145)
+  for (const seg of SEGMENTS) {
+    if (seg.kind === 'straight' && seg.length >= 6.0) {
+      const n = seg.length >= 13.0 ? 2 : 1
+      for (let j = 0; j < n; j++) {
+        const frac = n === 1 ? 0.5 : (j + 0.5) / n
+        rawBays.push({ s: wrapS(seg.sStart + frac * seg.length), wall: 'left' })
+      }
+    } else if (seg.kind === 'arc' && seg.radius >= 8.0) {
+      // Sweeping grand rotunda inner curve holds 1 sculptural feature canvas!
+      rawBays.push({ s: wrapS(seg.sStart + seg.length * 0.5), wall: 'left' })
+    }
+  }
+
+  // Sort monotonically along the closed loop starting at HERO_START_S
+  rawBays.sort((a, b) => {
+    const da = wrapS(a.s - HERO_START_S)
+    const db = wrapS(b.s - HERO_START_S)
+    return da - db
+  })
+
+  return rawBays.map((b, bayIndex) => ({ ...b, bayIndex }))
 }

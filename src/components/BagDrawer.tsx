@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { computePrice, getArtworkById, getFrameOption, getSizeOption } from '../data/artworks'
-import type { FrameId, SizeId } from '../data/artworks'
+import type { Artwork, FrameId, SizeId } from '../data/artworks'
 
 export interface BagItem {
   key: string
@@ -12,6 +12,7 @@ export interface BagItem {
 
 interface BagDrawerProps {
   open: boolean
+  artworks: Artwork[]
   items: BagItem[]
   onClose: () => void
   onUpdateQty: (key: string, delta: number) => void
@@ -21,6 +22,7 @@ interface BagDrawerProps {
 
 export function BagDrawer({
   open,
+  artworks,
   items,
   onClose,
   onUpdateQty,
@@ -33,7 +35,7 @@ export function BagDrawer({
   const [orderRef, setOrderRef] = useState('')
 
   const subtotal = items.reduce((sum, item) => {
-    const art = getArtworkById(item.artworkId)
+    const art = getArtworkById(item.artworkId, artworks)
     if (!art) return sum
     return sum + computePrice(art, item.sizeId, item.frameId) * item.quantity
   }, 0)
@@ -75,13 +77,20 @@ export function BagDrawer({
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#1f1e1b]/12 px-7 py-6">
-          <h2 className="font-display text-[30px] uppercase leading-none tracking-[0.02em] text-[#1f1e1b]">
-            {checkoutStep === 'details'
-              ? 'Checkout'
-              : checkoutStep === 'confirmed'
-                ? 'Reserved'
-                : 'Your Bag'}
-          </h2>
+          <div className="flex items-center gap-3">
+            <img
+              src="/brand/logo.png"
+              alt="RIND logo"
+              className="h-7 w-7 object-contain"
+            />
+            <h2 className="font-display text-[30px] uppercase leading-none tracking-[0.02em] text-[#1f1e1b]">
+              {checkoutStep === 'details'
+                ? 'Checkout'
+                : checkoutStep === 'confirmed'
+                  ? 'Reserved'
+                  : 'Your Bag'}
+            </h2>
+          </div>
           <button
             type="button"
             onClick={handleClose}
@@ -167,7 +176,7 @@ export function BagDrawer({
           ) : (
             <ul className="divide-y divide-[#1f1e1b]/10">
               {items.map((item) => {
-                const art = getArtworkById(item.artworkId)
+                const art = getArtworkById(item.artworkId, artworks)
                 if (!art) return null
                 const size = getSizeOption(item.sizeId)
                 const frame = getFrameOption(item.frameId)

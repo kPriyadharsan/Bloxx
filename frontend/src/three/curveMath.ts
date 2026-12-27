@@ -406,7 +406,31 @@ export function getCorridorCameraPoseAtS(
   aspect: number
 ): CameraPose {
   const isNarrow = aspect < 0.85
-  const camBack = isNarrow ? 5.8 : 6.1
+
+  if (isNarrow) {
+    // Frame the active painting cleanly on portrait screens while keeping the sweeping gallery ahead
+    const wallSign = activeWallBias >= 0 ? 1 : -1
+    const camBack = 7.4
+    const camS = rawS - camBack
+    const camSample = sampleLoop(camS)
+    const lateralOffset = THREE.MathUtils.clamp(-wallSign * 1.45, -1.65, 1.65)
+    const position = camSample.position
+      .clone()
+      .addScaledVector(camSample.right, lateralOffset)
+      .setY(1.68)
+
+    const lookAheadS = camS + 8.6
+    const lookSample = sampleLoop(lookAheadS)
+    const lookLateral = THREE.MathUtils.clamp(wallSign * 2.15, -2.25, 2.25)
+    const lookAt = lookSample.position
+      .clone()
+      .addScaledVector(lookSample.right, lookLateral)
+      .setY(1.82)
+
+    return { position, lookAt }
+  }
+
+  const camBack = 6.1
   const camS = rawS - camBack
   const camSample = sampleLoop(camS)
 
@@ -414,9 +438,9 @@ export function getCorridorCameraPoseAtS(
   const position = camSample.position
     .clone()
     .addScaledVector(camSample.right, lateralOffset)
-    .setY(isNarrow ? 1.66 : CORRIDOR_CAM_Y)
+    .setY(CORRIDOR_CAM_Y)
 
-  const lookAheadS = camS + (isNarrow ? 8.2 : 10.6)
+  const lookAheadS = camS + 10.6
   const lookSample = sampleLoop(lookAheadS)
   const lookLateral = THREE.MathUtils.clamp(activeWallBias * 0.72 + 0.28, -1.1, 1.35)
   const lookAt = lookSample.position
@@ -432,35 +456,58 @@ export function getFocusCameraPoseAtS(
   wall: WallSide,
   scale: number,
   aspect: number,
-  fovDeg: number
+  fovDeg: number,
+  viewportHeight = 900
 ): CameraPose {
   const placement = getArtworkPlacementAtS(rawS, wall)
   const fovRad = THREE.MathUtils.degToRad(fovDeg)
+  const tanHalf = Math.tan(fovRad / 2)
   const isMobilePortrait = aspect < 0.85
-  const isTablet = aspect >= 0.85 && aspect < 1.12
+  const isCompactLandscape = viewportHeight <= 540 && aspect >= 1.12
+  const isTablet = !isCompactLandscape && aspect >= 0.85 && aspect < 1.12
 
-  const artHeight = BASE_ART_HEIGHT * scale + 0.22
-  const artWidth = BASE_ART_WIDTH * scale + 0.22
+  const artHeight = BASE_ART_HEIGHT * scale + 0.24
+  const artWidth = BASE_ART_WIDTH * scale + 0.24
+  const maxSafeDist = HALF_WIDTH * 2 - 0.85
 
   if (isMobilePortrait) {
-    const distV = (artHeight * 0.5) / (Math.tan(fovRad / 2) * 0.42)
-    const distH = (artWidth * 0.5) / (Math.tan(fovRad / 2) * aspect * 0.66)
-    const dist = Math.max(distV, distH, 4.0)
-    const verticalShift = -artHeight * 0.54
+    // Fit painting + plaque inside top ~54% viewport window above bottom sheet, safely inside corridor walls
+    const distV = (artHeight * 0.5) / (tanHalf * 0.34)
+    const distH = (artWidth * 0.5) / (tanHalf * aspect * 0.78)
+    const dist = THREE.MathUtils.clamp(Math.max(distV, distH), 3.65, maxSafeDist)
+    const visH = 2 * dist * tanHalf
+    const verticalShift = -visH * 0.175
     const target = placement.position.clone().add(new THREE.Vector3(0, verticalShift, 0))
     const position = target
       .clone()
       .addScaledVector(placement.normal, dist)
-      .add(new THREE.Vector3(0, 0.06, 0))
+      .add(new THREE.Vector3(0, 0.04, 0))
+    return { position, lookAt: target }
+  }
+
+  if (isCompactLandscape) {
+    // Side-by-side compact phone landscape: full painting on open left half, below TopNav
+    const distV = (artHeight * 0.5) / (tanHalf * 0.6)
+    const distH = (artWidth * 0.5) / (tanHalf * aspect * 0.32)
+    const dist = THREE.MathUtils.clamp(Math.max(distV, distH), 2.8, Math.min(4.8, maxSafeDist))
+    const visH = 2 * dist * tanHalf
+    const halfVisibleW = visH * 0.5 * aspect
+    const shiftRight = halfVisibleW * 0.42
+
+    const target = placement.position
+      .clone()
+      .addScaledVector(placement.viewerRight, shiftRight)
+      .add(new THREE.Vector3(0, -visH * 0.045, 0))
+    const position = target.clone().addScaledVector(placement.normal, dist)
     return { position, lookAt: target }
   }
 
   const desiredHeightFrac = isTablet ? 0.62 : 0.68
-  const distV = (artHeight * 0.5) / (Math.tan(fovRad / 2) * desiredHeightFrac)
-  const distH = (artWidth * 0.5) / (Math.tan(fovRad / 2) * aspect * 0.34)
+  const distV = (artHeight * 0.5) / (tanHalf * desiredHeightFrac)
+  const distH = (artWidth * 0.5) / (tanHalf * aspect * 0.34)
   const dist = THREE.MathUtils.clamp(Math.max(distV, distH), 2.65, 3.85)
 
-  const halfVisibleW = dist * Math.tan(fovRad / 2) * aspect
+  const halfVisibleW = dist * tanHalf * aspect
   const shiftRight = halfVisibleW * (isTablet ? 0.32 : 0.34)
 
   const target = placement.position

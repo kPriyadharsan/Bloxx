@@ -61,7 +61,7 @@ export function CameraRig({
 
   useEffect(() => {
     const cam = get().camera as THREE.PerspectiveCamera
-    const targetFov = aspect < 0.72 ? 56 : aspect < 1.05 ? 50 : 44
+    const targetFov = aspect < 0.65 ? 62 : aspect < 0.85 ? 58 : aspect < 1.05 ? 50 : 44
     if (Math.abs(cam.fov - targetFov) > 0.1) {
       cam.fov = targetFov
       cam.updateProjectionMatrix()
@@ -127,7 +127,7 @@ export function CameraRig({
       const bay = bays.find((b) => b.bayId === focusedBayId)
       if (!bay) return
       const scale = getSizeOption(artworkSizes[bay.artwork.id] ?? 'md').scale
-      const targetPose = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, cam.fov)
+      const targetPose = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, cam.fov, size.height)
       cameraSRef.current = wrapS(bay.s)
 
       if (prefersReduced) {
@@ -208,7 +208,7 @@ export function CameraRig({
         const bay = bays.find((b) => b.bayId === focusedBayId)
         if (bay) {
           const scale = getSizeOption(artworkSizes[bay.artwork.id] ?? 'md').scale
-          const goal = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, cam.fov)
+          const goal = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, cam.fov, size.height)
           const damp = 1 - Math.exp(-6.5 * dt)
 
           if (isMobile) {
@@ -238,7 +238,7 @@ export function CameraRig({
       return
     }
 
-    const damp = 1 - Math.exp(-(isMobile ? 8.2 : 6.4) * dt)
+    const damp = 1 - Math.exp(-(isMobile ? 9.5 : 6.4) * dt)
     smoothSRef.current = THREE.MathUtils.lerp(smoothSRef.current, scrollSTarget, damp)
     const wrapped = wrapS(smoothSRef.current)
     cameraSRef.current = wrapped

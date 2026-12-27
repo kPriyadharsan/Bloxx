@@ -118,10 +118,22 @@ export default function App() {
   const [loadProgress, setLoadProgress] = useState(0)
   const [sceneReady, setSceneReady] = useState(false)
 
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null)
+  const touchStartRef = useRef<{ x: number; y: number; t: number } | null>(null)
+  const touchVelocityRef = useRef(0)
+  const inertiaRafRef = useRef<number | null>(null)
   const dragStartRef = useRef<{ x: number; scrollS: number } | null>(null)
   const isDraggingRef = useRef(false)
   const addedTimerRef = useRef<number | null>(null)
+
+  const stopInertia = useCallback(() => {
+    if (inertiaRafRef.current !== null) {
+      window.cancelAnimationFrame(inertiaRafRef.current)
+      inertiaRafRef.current = null
+    }
+    touchVelocityRef.current = 0
+  }, [])
+
+  useEffect(() => stopInertia, [stopInertia])
 
   // Load persisted admin edits & custom user paintings from IndexedDB on boot
   useEffect(() => {
@@ -401,6 +413,7 @@ export default function App() {
   const stepBay = useCallback(
     (delta: number) => {
       if (bays.length === 0) return
+      stopInertia()
       const nextIdx = (activeBayIndex + delta + bays.length) % bays.length
       const nextBay = bays[nextIdx]
       setActiveBayIndex(nextIdx)
@@ -411,7 +424,7 @@ export default function App() {
         setAddedFeedback(false)
       }
     },
-    [bays, activeBayIndex, focusedBayId]
+    [bays, activeBayIndex, focusedBayId, stopInertia]
   )
 
   // Keyboard navigation
@@ -454,13 +467,14 @@ export default function App() {
   )
 
   const focusBay = useCallback((bay: GalleryBayInstance) => {
+    stopInertia()
     updateSection('gallery')
     setActiveBayIndex(bay.bayIndex)
     setScrollSTarget((prev) => prev + loopDelta(wrapS(prev), bay.s))
     setFocusedBayId(bay.bayId)
     setQuantity(1)
     setAddedFeedback(false)
-  }, [updateSection])
+  }, [updateSection, stopInertia])
 
   const focusArtworkById = useCallback(
     (artworkId: string) => {
@@ -644,22 +658,57 @@ export default function App() {
     setArtworkSizes({})
   }, [])
 
-  // Touch & drag unbounded infinite corridor navigation
+  // Touch & drag unbounded infinite corridor navigation with smooth flick inertia
   const handleTouchStart = (e: React.TouchEvent) => {
     if (activeSection !== 'gallery' || bagOpen || focusedBayId) return
-    touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
+    const target = e.target as HTMLElement | null
+    if (target?.closest('button, a, aside, header, input, select, textarea')) return
+    stopInertia()
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      t: performance.now(),
+    }
   }
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (!touchStartRef.current || activeSection !== 'gallery' || bagOpen || focusedBayId) return
+    const now = performance.now()
+    const dt = Math.max(8, now - touchStartRef.current.t)
     const dx = touchStartRef.current.x - e.touches[0].clientX
     const dy = touchStartRef.current.y - e.touches[0].clientY
-    touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
-    setScrollSTarget((prev) => prev + (dy + dx * 0.85) * 0.032)
+    const deltaS = (dy + dx * 0.9) * 0.036
+    touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: now }
+    const instVel = THREE.MathUtils.clamp((deltaS / dt) * 16.67, -1.6, 1.6)
+    touchVelocityRef.current = touchVelocityRef.current * 0.4 + instVel * 0.6
+    setScrollSTarget((prev) => prev + deltaS)
+  }
+
+  const handleTouchEnd = () => {
+    if (!touchStartRef.current) return
+    touchStartRef.current = null
+    if (Math.abs(touchVelocityRef.current) < 0.03) {
+      touchVelocityRef.current = 0
+      return
+    }
+    const tick = () => {
+      const v = touchVelocityRef.current
+      if (Math.abs(v) < 0.015) {
+        inertiaRafRef.current = null
+        touchVelocityRef.current = 0
+        return
+      }
+      setScrollSTarget((prev) => prev + v)
+      touchVelocityRef.current = v * 0.92
+      inertiaRafRef.current = window.requestAnimationFrame(tick)
+    }
+    inertiaRafRef.current = window.requestAnimationFrame(tick)
   }
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (e.pointerType !== 'mouse' || activeSection !== 'gallery' || bagOpen || focusedBayId) return
+    const target = e.target as HTMLElement | null
+    if (target?.closest('button, a, aside, header, input, select, textarea')) return
     dragStartRef.current = { x: e.clientX, scrollS: scrollSTarget }
     isDraggingRef.current = false
   }
@@ -728,10 +777,12 @@ export default function App() {
   return (
     <div
       className={`relative h-full w-full overflow-hidden bg-[#f4f2ee] select-none ${
-        activeSection === 'gallery' ? 'touch-none' : ''
+        activeSection === 'gallery' && !focusedBayId ? 'touch-none' : ''
       }`}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}

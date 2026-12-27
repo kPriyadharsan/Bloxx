@@ -1,4 +1,4 @@
-import type { Artwork } from '../data/artworks'
+import type { Artwork } from '../../data/artworks'
 
 interface CorridorHUDProps {
   artwork: Artwork

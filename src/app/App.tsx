@@ -2,15 +2,15 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState } from 're
 import type { ErrorInfo, ReactNode } from 'react'
 import { Canvas } from '@react-three/fiber'
 import * as THREE from 'three'
-import { ARTWORKS as BUILTIN_ARTWORKS } from './data/artworks'
-import type { Artwork, FrameId, SizeId } from './data/artworks'
+import { ARTWORKS as BUILTIN_ARTWORKS } from '../data/artworks'
+import type { Artwork, FrameId, SizeId } from '../data/artworks'
 import {
   EMPTY_ADMIN_STATE,
   clearAdminState,
   loadAdminState,
   saveAdminState,
-} from './data/customStore'
-import type { PersistedAdminState } from './data/customStore'
+} from '../services/customStore'
+import type { PersistedAdminState } from '../services/customStore'
 import {
   HERO_START_S,
   LOOP_LENGTH,
@@ -18,22 +18,22 @@ import {
   loopDelta,
   sampleLoop,
   wrapS,
-} from './gallery/curveMath'
-import { GalleryScene } from './gallery/GalleryScene'
-import { CameraRig } from './gallery/CameraRig'
-import { detectRenderProfile } from './gallery/perf'
-import type { GalleryBayInstance } from './gallery/ArtworkFrame'
-import { TopNav } from './components/TopNav'
-import type { NavSection } from './components/TopNav'
-import { CorridorHUD } from './components/CorridorHUD'
-import { DetailPanel } from './components/DetailPanel'
-import { BagDrawer } from './components/BagDrawer'
-import type { BagItem } from './components/BagDrawer'
-import { ListView } from './components/ListView'
-import { InfoOverlays } from './components/InfoOverlays'
-import { AdminPage } from './components/AdminPage'
-import type { ArtworkDraft } from './components/AdminPage'
-import { LoadingOverlay } from './components/LoadingOverlay'
+} from '../three/curveMath'
+import { GalleryScene } from '../three/GalleryScene'
+import { CameraRig } from '../three/CameraRig'
+import { detectRenderProfile } from '../three/perf'
+import type { GalleryBayInstance } from '../three/ArtworkFrame'
+import { TopNav } from '../components/layout/TopNav'
+import type { NavSection } from '../components/layout/TopNav'
+import { CorridorHUD } from '../components/gallery/CorridorHUD'
+import { DetailPanel } from '../components/gallery/DetailPanel'
+import { BagDrawer } from '../components/commerce/BagDrawer'
+import type { BagItem } from '../components/commerce/BagDrawer'
+import { ListView } from '../components/pages/ListView'
+import { InfoOverlays } from '../components/pages/InfoOverlays'
+import { AdminPage } from '../components/pages/AdminPage'
+import type { ArtworkDraft } from '../components/pages/AdminPage'
+import { LoadingOverlay } from '../components/layout/LoadingOverlay'
 
 const BAG_STORAGE_KEY = 'bloxx-gallery-bag-v1'
 

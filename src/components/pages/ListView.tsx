@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
-import { getFrameOption } from '../data/artworks'
-import type { Artwork, FrameId } from '../data/artworks'
+import { getFrameOption } from '../../data/artworks'
+import type { Artwork, FrameId } from '../../data/artworks'
 
 interface ListViewProps {
   visible: boolean

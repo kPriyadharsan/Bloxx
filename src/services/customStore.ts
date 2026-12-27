@@ -1,4 +1,4 @@
-import type { Artwork, FrameId, SizeId } from './artworks'
+import type { Artwork, FrameId, SizeId } from '../data/artworks'
 
 /**
  * Persistent client-side storage for Admin gallery curation (IndexedDB with graceful localStorage fallback).

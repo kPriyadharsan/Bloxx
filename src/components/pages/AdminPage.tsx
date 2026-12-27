@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
-import { FRAME_OPTIONS, getFrameOption } from '../data/artworks'
-import type { Artwork, FrameId, WallSide } from '../data/artworks'
-import { processUploadedImageFile } from '../data/customStore'
-import { LOOP_LENGTH } from '../gallery/curveMath'
+import { FRAME_OPTIONS, getFrameOption } from '../../data/artworks'
+import type { Artwork, FrameId, WallSide } from '../../data/artworks'
+import { processUploadedImageFile } from '../../services/customStore'
+import { LOOP_LENGTH } from '../../three/curveMath'
 
 export interface ArtworkDraft {
   title: string

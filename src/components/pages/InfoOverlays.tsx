@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { ARTISTS, FRAME_OPTIONS, SIZE_OPTIONS } from '../data/artworks'
-import type { Artwork } from '../data/artworks'
-import { GALLERY_INFO, JOURNAL_ESSAYS } from '../data/journal'
-import type { NavSection } from './TopNav'
+import { ARTISTS, FRAME_OPTIONS, SIZE_OPTIONS } from '../../data/artworks'
+import type { Artwork } from '../../data/artworks'
+import { GALLERY_INFO, JOURNAL_ESSAYS } from '../../data/journal'
+import type { NavSection } from '../layout/TopNav'
 
 interface InfoOverlaysProps {
   section: NavSection

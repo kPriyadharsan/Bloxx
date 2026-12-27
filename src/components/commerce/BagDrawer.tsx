@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { computePrice, getArtworkById, getFrameOption, getSizeOption } from '../data/artworks'
-import type { Artwork, FrameId, SizeId } from '../data/artworks'
+import { computePrice, getArtworkById, getFrameOption, getSizeOption } from '../../data/artworks'
+import type { Artwork, FrameId, SizeId } from '../../data/artworks'
 
 export interface BagItem {
   key: string

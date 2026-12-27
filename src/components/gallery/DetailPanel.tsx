@@ -1,5 +1,5 @@
-import { FRAME_OPTIONS, SIZE_OPTIONS, computePrice, getFrameOption } from '../data/artworks'
-import type { Artwork, FrameId, SizeId } from '../data/artworks'
+import { FRAME_OPTIONS, SIZE_OPTIONS, computePrice, getFrameOption } from '../../data/artworks'
+import type { Artwork, FrameId, SizeId } from '../../data/artworks'
 
 interface DetailPanelProps {
   artwork: Artwork

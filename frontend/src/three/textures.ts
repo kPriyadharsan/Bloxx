@@ -403,3 +403,45 @@ export function createSkylightTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace
   return tex
 }
+
+/**
+ * Generates a whisper-soft vertical-diagonal morning sunbeam alpha gradient
+ * for volumetric skylight sunlight shafts inside sunlit gallery bays.
+ */
+export function createSunShaftTexture(): THREE.CanvasTexture {
+  const w = 128
+  const h = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')!
+
+  ctx.clearRect(0, 0, w, h)
+
+  // Vertical falloff: softest right at skylight edge, gentle fade before hitting terrazzo
+  const vGrad = ctx.createLinearGradient(0, 0, 0, h)
+  vGrad.addColorStop(0.0, 'rgba(255, 246, 224, 0.0)')
+  vGrad.addColorStop(0.14, 'rgba(255, 244, 218, 0.85)')
+  vGrad.addColorStop(0.55, 'rgba(255, 241, 210, 0.42)')
+  vGrad.addColorStop(1.0, 'rgba(255, 238, 200, 0.0)')
+  ctx.fillStyle = vGrad
+  ctx.fillRect(0, 0, w, h)
+
+  // Soft lateral Gaussian-like beam edges + delicate louver split lines
+  ctx.globalCompositeOperation = 'destination-in'
+  const hGrad = ctx.createLinearGradient(0, 0, w, 0)
+  hGrad.addColorStop(0.0, 'rgba(255,255,255,0.0)')
+  hGrad.addColorStop(0.22, 'rgba(255,255,255,0.75)')
+  hGrad.addColorStop(0.38, 'rgba(255,255,255,0.22)')
+  hGrad.addColorStop(0.52, 'rgba(255,255,255,0.95)')
+  hGrad.addColorStop(0.68, 'rgba(255,255,255,0.28)')
+  hGrad.addColorStop(0.82, 'rgba(255,255,255,0.70)')
+  hGrad.addColorStop(1.0, 'rgba(255,255,255,0.0)')
+  ctx.fillStyle = hGrad
+  ctx.fillRect(0, 0, w, h)
+
+  ctx.globalCompositeOperation = 'source-over'
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}

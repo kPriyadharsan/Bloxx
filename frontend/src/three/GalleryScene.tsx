@@ -11,6 +11,7 @@ import {
   BASE_ART_HEIGHT,
   BASE_ART_WIDTH,
   HALF_WIDTH,
+  HERO_START_S,
   INNER_WALL_LENGTH,
   OUTER_WALL_LENGTH,
   WALL_HEIGHT,
@@ -20,12 +21,14 @@ import {
   getArtworkPlacementAtS,
   loopDelta,
   loopSToWallU,
+  sampleLoop,
 } from './curveMath'
 import {
   createCanvasBumpTexture,
   createFrameShadowTexture,
   createFrameTexture,
   createSkylightTexture,
+  createSunShaftTexture,
   createTerrazzoTexture,
   disposeSharedPlaqueCache,
 } from './textures'
@@ -48,11 +51,13 @@ const BIAS_MATRIX = new THREE.Matrix4().set(
 const WALL_VERTEX_SHADER = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
 
   void main() {
     vUv = uv;
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `
@@ -62,6 +67,7 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
 
   varying vec2 vUv;
   varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
 
   uniform float uWallHeight;
   uniform float uWallLen;
@@ -92,17 +98,38 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
     return clamp(mix(vec3(l), c, sat), 0.0, 1.0);
   }
 
-  void main() {
-    // Pure crisp daylight gallery plaster so jewel-colored radiosity halos pop dramatically
-    vec3 baseWhite = vec3(0.985, 0.982, 0.976);
+  // Late-morning skylight sun apertures shared identically between curved walls & terrazzo floor
+  float computeSkylightSunMask(vec2 roofXZ) {
+    float z1 = exp(-pow(length((roofXZ - vec2(15.2, 0.5)) / vec2(9.2, 11.8)), 2.2));
+    float z2 = exp(-pow(length((roofXZ - vec2(-9.5, -14.2)) / vec2(11.0, 8.8)), 2.2));
+    float z3 = exp(-pow(length((roofXZ - vec2(-16.2, 4.5)) / vec2(8.8, 10.5)), 2.2));
+    float zone = clamp(max(max(z1, z2), z3), 0.0, 1.0);
 
-    // Subtle azure skylight daylight wash + angled sun shafts sweeping across the upper curve
+    // Distinct yet delicate architectural louver shadow contrast inside the 3 sunlit zones
+    float louverCoord = dot(roofXZ, normalize(vec2(0.42, 0.91))) * 1.48;
+    float louverBars = smoothstep(-0.22, 0.34, sin(louverCoord * 1.72));
+    float softBreak = smoothstep(-0.40, 0.60, sin(louverCoord * 0.52 + 1.1));
+    return zone * mix(0.14, 1.0, louverBars) * mix(0.62, 1.0, softBreak);
+  }
+
+  void main() {
+    // Slightly cooler serene gallery plaster base lets real golden skylight sun patches visibly glow
+    vec3 baseWhite = vec3(0.925, 0.926, 0.928);
+
+    // Subtle azure skylight daylight wash across the upper curve
     float topGrad = smoothstep(2.05, uWallHeight, vUv.y);
     float bayWave = 0.5 + 0.5 * sin(vUv.x * 1.08 - vUv.y * 0.44 + 0.35);
-    float sunShaft = smoothstep(0.42, 0.96, 0.5 + 0.5 * sin(vUv.x * 0.58 - vUv.y * 0.52));
-    vec3 skyWash = vec3(0.72, 0.86, 1.0);
-    vec3 color = mix(baseWhite, mix(vec3(1.0, 0.998, 0.992), skyWash, 0.24), topGrad * (0.44 + 0.26 * bayWave));
-    color += vec3(0.036, 0.034, 0.030) * sunShaft * smoothstep(0.35, 3.8, vUv.y);
+    vec3 skyWash = vec3(0.70, 0.85, 1.0);
+    vec3 color = mix(baseWhite, mix(vec3(0.95, 0.96, 0.97), skyWash, 0.28), topGrad * (0.46 + 0.26 * bayWave));
+
+    // Natural diagonal late-morning sun pouring through select skylight louver zones
+    vec3 sunDir = normalize(vec3(-0.56, 0.72, -0.41));
+    float tRoof = max(uWallHeight - vUv.y, 0.0) / sunDir.y;
+    vec2 roofXZ = vWorldPos.xz + sunDir.xz * tRoof;
+    float sunFacing = smoothstep(-0.08, 0.50, dot(normalize(vWorldNormal.xz), normalize(sunDir.xz)));
+    float sunMask = computeSkylightSunMask(roofXZ) * sunFacing;
+    // Soft cool sky-blue shade on walls turned naturally away from the sun
+    color = mix(color, color * vec3(0.915, 0.955, 1.015), (1.0 - sunFacing) * 0.58);
 
     vec3 tintAccum = vec3(0.0);
     float weightAccum = 0.0;
@@ -186,6 +213,11 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
     float ceilAO = smoothstep(uWallHeight, uWallHeight - 0.22, vUv.y);
     color *= mix(0.90, 1.0, ceilAO);
 
+    // Layer natural golden morning sunlight AFTER halos so walls visibly glow in sunlit zones
+    vec3 warmSun = vec3(1.0, 0.91, 0.72);
+    float sunEdgeFade = smoothstep(0.0, 0.20, vUv.y) * smoothstep(uWallHeight, uWallHeight - 0.14, vUv.y);
+    color += warmSun * sunMask * sunEdgeFade * mix(0.32, 0.10, uFocusMode);
+
     float grain = (hash21(vUv * 88.0) - 0.5) * 0.007;
     color += vec3(grain);
 
@@ -222,6 +254,7 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
   uniform float uMirrorEnabled;
   uniform float uMirrorMobile;
   uniform float uWidth;
+  uniform float uWallHeight;
   uniform float uArtCount;
   uniform vec2 uArtPosXZ[${MAX_FLOOR_SLOTS}];
   uniform vec2 uArtNormalXZ[${MAX_FLOOR_SLOTS}];
@@ -256,6 +289,19 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
       sum += texture2D(uMirrorMap, clamp(uv + vec2(-d, -d * 1.35), 0.002, 0.998)).rgb * 0.09;
     }
     return sum;
+  }
+
+  float computeSkylightSunMask(vec2 roofXZ) {
+    float z1 = exp(-pow(length((roofXZ - vec2(15.2, 0.5)) / vec2(9.2, 11.8)), 2.2));
+    float z2 = exp(-pow(length((roofXZ - vec2(-9.5, -14.2)) / vec2(11.0, 8.8)), 2.2));
+    float z3 = exp(-pow(length((roofXZ - vec2(-16.2, 4.5)) / vec2(8.8, 10.5)), 2.2));
+    float zone = clamp(max(max(z1, z2), z3), 0.0, 1.0);
+
+    // Distinct yet delicate architectural louver shadow contrast inside the 3 sunlit zones
+    float louverCoord = dot(roofXZ, normalize(vec2(0.42, 0.91))) * 1.48;
+    float louverBars = smoothstep(-0.22, 0.34, sin(louverCoord * 1.72));
+    float softBreak = smoothstep(-0.40, 0.60, sin(louverCoord * 0.52 + 1.1));
+    return zone * mix(0.14, 1.0, louverBars) * mix(0.62, 1.0, softBreak);
   }
 
   void main() {
@@ -336,6 +382,14 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
       vec3 skyReflect = vec3(0.84, 0.92, 1.0);
       floorColor = mix(floorColor, skyReflect, fresnel * (0.28 + 0.22 * centerLight));
     }
+
+    // Matching diagonal warm morning sunlight pools & subtle marble sparkle aligned with the walls
+    vec3 sunDir = normalize(vec3(-0.56, 0.72, -0.41));
+    vec2 roofXZ = vWorldPos.xz + sunDir.xz * (uWallHeight / sunDir.y);
+    float acrossBias = smoothstep(0.06, 0.34, across) * smoothstep(1.02, 0.80, across);
+    float floorSunMask = computeSkylightSunMask(roofXZ) * acrossBias;
+    vec3 warmSun = vec3(1.0, 0.915, 0.73);
+    floorColor += warmSun * floorSunMask * (0.24 + 0.12 * gloss * fresnel);
 
     gl_FragColor = vec4(floorColor, 1.0);
     #include <tonemapping_fragment>
@@ -423,11 +477,26 @@ export function GalleryScene({
 
   const ceilingBeams = useMemo(() => buildCeilingBeams(), [])
 
+  // 3 soft diagonal volumetric sunlight shafts pouring through the sunlit skylight zones
+  const sunShafts = useMemo(() => {
+    const stops = [HERO_START_S + 6.0, HERO_START_S + 44.5, HERO_START_S + 82.0]
+    return stops.map((s, idx) => {
+      const smp = sampleLoop(s)
+      const pos = smp.position.clone().addScaledVector(smp.right, 0.65).setY(WALL_HEIGHT * 0.56)
+      return {
+        key: `sun-shaft-${idx}`,
+        position: pos,
+        rotationY: Math.atan2(smp.tangent.x, smp.tangent.z),
+      }
+    })
+  }, [])
+
   const procedural = useMemo(() => {
     const terrazzo = createTerrazzoTexture(perf.terrazzoSize, perf.anisotropy)
     const canvasBump = createCanvasBumpTexture()
     const shadow = createFrameShadowTexture()
     const skylight = createSkylightTexture()
+    const sunShaft = createSunShaftTexture()
     skylight.repeat.set(16, 1)
     const frames: Record<FrameId, THREE.Texture> = {
       oak: createFrameTexture('oak'),
@@ -437,7 +506,7 @@ export function GalleryScene({
       brass: createFrameTexture('brass'),
       none: createFrameTexture('oak'),
     }
-    return { terrazzo, canvasBump, shadow, skylight, frames }
+    return { terrazzo, canvasBump, shadow, skylight, sunShaft, frames }
   }, [perf.terrazzoSize, perf.anisotropy])
 
   // Single shared geometry + material pool across all 58 bays (~380 → ~15 GPU resources)
@@ -515,6 +584,7 @@ export function GalleryScene({
 
   const { gl } = useThree()
   const floorMeshRef = useRef<THREE.Mesh>(null)
+  const sunShaftsGroupRef = useRef<THREE.Group>(null)
   const virtualCamRef = useRef(new THREE.PerspectiveCamera())
   const camPosScratch = useRef(new THREE.Vector3())
   const camDirScratch = useRef(new THREE.Vector3())
@@ -585,6 +655,7 @@ export function GalleryScene({
           uMirrorEnabled: { value: mirrorResources.rt ? 1.0 : 0.0 },
           uMirrorMobile: { value: perf.isMobile ? 1.0 : 0.0 },
           uWidth: { value: HALF_WIDTH * 2 },
+          uWallHeight: { value: WALL_HEIGHT },
           uArtCount: { value: 0 },
           uArtPosXZ: { value: Array.from({ length: MAX_FLOOR_SLOTS }, () => new THREE.Vector2()) },
           uArtNormalXZ: { value: Array.from({ length: MAX_FLOOR_SLOTS }, () => new THREE.Vector2(1, 0)) },
@@ -623,6 +694,7 @@ export function GalleryScene({
       procedural.canvasBump.dispose()
       procedural.shadow.dispose()
       procedural.skylight.dispose()
+      procedural.sunShaft.dispose()
       FRAME_OPTIONS.forEach((f) => procedural.frames[f.id]?.dispose())
       sharedArtwork.planeGeo.dispose()
       sharedArtwork.boxGeo.dispose()
@@ -814,12 +886,14 @@ export function GalleryScene({
       const prevRT = renderer.getRenderTarget()
       const prevShadowAuto = renderer.shadowMap.autoUpdate
       floorMesh.visible = false
+      if (sunShaftsGroupRef.current) sunShaftsGroupRef.current.visible = false
       renderer.shadowMap.autoUpdate = false
       renderer.setRenderTarget(mirrorRT)
       renderer.clear()
       renderer.render(state.scene, vCam)
       renderer.setRenderTarget(prevRT)
       renderer.shadowMap.autoUpdate = prevShadowAuto
+      if (sunShaftsGroupRef.current) sunShaftsGroupRef.current.visible = true
       floorMesh.visible = true
     }
   })
@@ -832,12 +906,12 @@ export function GalleryScene({
       <color attach="background" args={['#faf9f6']} />
       <fog attach="fog" args={['#faf9f6', 26, 62]} />
 
-      <ambientLight intensity={1.04} color="#ffffff" />
-      <hemisphereLight args={['#d9eeff', '#f7ede2', 1.02]} />
+      <ambientLight intensity={0.98} color="#f8fbff" />
+      <hemisphereLight args={['#cce8ff', '#f7ead8', 0.96]} />
       <directionalLight
-        position={[12, 22, 8]}
-        intensity={1.12}
-        color="#fffdfa"
+        position={[-22, 28, -16]}
+        intensity={1.18}
+        color="#fff5df"
         castShadow={perf.enableShadows}
         shadow-mapSize-width={1024}
         shadow-mapSize-height={1024}
@@ -911,6 +985,28 @@ export function GalleryScene({
         args={[archMaterials.beamGeo, archMaterials.beamMat, ceilingBeams.length]}
         frustumCulled={false}
       />
+
+      {/* Soft diagonal volumetric sunlight veils inside the sunlit skylight zones */}
+      <group ref={sunShaftsGroupRef}>
+        {sunShafts.map((shaft) => (
+          <mesh
+            key={shaft.key}
+            position={[shaft.position.x, shaft.position.y, shaft.position.z]}
+            rotation={[0, shaft.rotationY, -0.44]}
+            raycast={() => null}
+          >
+            <planeGeometry args={[3.4, WALL_HEIGHT * 1.18]} />
+            <meshBasicMaterial
+              map={procedural.sunShaft}
+              transparent
+              opacity={focusedBayId ? 0.015 : 0.16}
+              blending={THREE.AdditiveBlending}
+              depthWrite={false}
+              side={THREE.DoubleSide}
+            />
+          </mesh>
+        ))}
+      </group>
 
       {/* Memoized 3D painting frames around the loop */}
       {bays.map((bay) => (

@@ -7,11 +7,14 @@ import { getSizeOption } from '../data/artworks'
 import type { SizeId } from '../data/artworks'
 import type { GalleryBayInstance } from './ArtworkFrame'
 import {
-  HALF_WIDTH,
-  WALL_HEIGHT,
+  MAX_SCROLL_LEAD,
+  WALL_SAFETY_MARGIN,
+  clampPositionInsideLoop,
+  findClosestPointOnLoop,
   getCorridorCameraPoseAtS,
   getFocusCameraPoseAtS,
   loopDelta,
+  railToWorld,
   sampleLoop,
   wrapS,
 } from './curveMath'
@@ -25,14 +28,16 @@ interface CameraRigProps {
   isModalOpen: boolean
   isMobile: boolean
   cameraSRef: MutableRefObject<number>
+  cameraUnwrappedSRef: MutableRefObject<number>
+  isCameraExitingRef: MutableRefObject<boolean>
   /** Fires ONLY when nearest bay index or zone name actually changes (zero per-frame React re-renders!) */
   onActiveChange?: (bayIndex: number, zoneName: string) => void
 }
 
 const UP = new THREE.Vector3(0, 1, 0)
-const MAX_SCROLL_LEAD = 7.5
-const MAX_SCROLL_SPEED = 24.0
-const WALL_SAFETY_MARGIN = 0.65
+const MAX_SCROLL_SPEED = 14.5
+const BIAS_KERNEL_SIGMA = 3.2
+const EXIT_WALL_MARGIN = Math.min(WALL_SAFETY_MARGIN, 0.92)
 
 export function CameraRig({
   bays,
@@ -43,10 +48,13 @@ export function CameraRig({
   isModalOpen,
   isMobile,
   cameraSRef,
+  cameraUnwrappedSRef,
+  isCameraExitingRef,
   onActiveChange,
 }: CameraRigProps) {
   const { camera, size, get } = useThree()
   const smoothSRef = useRef(0)
+  const smoothSpeedRef = useRef(0)
   const smoothWallBiasRef = useRef(1)
   const lookAtRef = useRef(new THREE.Vector3())
   const pointerRef = useRef({ x: 0, y: 0 })
@@ -54,8 +62,7 @@ export function CameraRig({
   const initializedRef = useRef(false)
   const isTransitioningRef = useRef(false)
   const prevFocusedRef = useRef<string | null>(null)
-  const tweenPosRef = useRef<gsap.core.Tween | null>(null)
-  const tweenLookRef = useRef<gsap.core.Tween | null>(null)
+  const tweenRailRef = useRef<gsap.core.Tween | null>(null)
   const tweenGlideRef = useRef<gsap.core.Tween | null>(null)
   const focusGlideSRef = useRef<number>(0)
   const focusGlideScaleRef = useRef<number>(1)
@@ -97,44 +104,90 @@ export function CameraRig({
 
   useEffect(() => {
     return () => {
-      tweenPosRef.current?.kill()
-      tweenLookRef.current?.kill()
+      tweenRailRef.current?.kill()
       tweenGlideRef.current?.kill()
+      isCameraExitingRef.current = false
     }
-  }, [])
+  }, [isCameraExitingRef])
 
-  // Smoothstep-interpolated wall bias between the two bracketing bays along the loop:
-  // hits exact ±1 at every painting AND glides seamlessly through 0 between opposite walls (zero cuts!).
+  // Smooth C-infinity Gaussian-weighted wall bias around the closed loop:
+  // never snaps even when opposite-wall bays share almost the same arc-length s.
   const getWallBiasAtS = (rawS: number) => {
     if (bays.length === 0) return 1
     if (bays.length === 1) return bays[0].wall === 'right' ? 1 : -1
 
-    let prevBay = bays[0]
-    let nextBay = bays[0]
-    let prevDist = -Infinity
-    let nextDist = Infinity
-
+    let weighted = 0
+    let totalW = 0
+    const invTwoSigmaSq = 1 / (2 * BIAS_KERNEL_SIGMA * BIAS_KERNEL_SIGMA)
     for (let i = 0; i < bays.length; i++) {
       const b = bays[i]
-      // loopDelta(rawS, b.s) is positive when b is ahead of rawS, negative when behind
       const d = loopDelta(rawS, b.s)
-      if (d <= 0 && d > prevDist) {
-        prevDist = d
-        prevBay = b
-      }
-      if (d >= 0 && d < nextDist) {
-        nextDist = d
-        nextBay = b
-      }
+      if (Math.abs(d) > BIAS_KERNEL_SIGMA * 3.0) continue
+      const w = Math.exp(-(d * d) * invTwoSigmaSq)
+      weighted += (b.wall === 'right' ? 1 : -1) * w
+      totalW += w
     }
+    return totalW > 0.0001 ? weighted / totalW : 0
+  }
 
-    const aBias = prevBay.wall === 'right' ? 1 : -1
-    const bBias = nextBay.wall === 'right' ? 1 : -1
-    const span = nextDist - prevDist
-    if (span < 0.001) return aBias
-    const rawT = THREE.MathUtils.clamp(-prevDist / span, 0, 1)
-    const smoothT = rawT * rawT * (3 - 2 * rawT)
-    return THREE.MathUtils.lerp(aBias, bBias, smoothT)
+  // Rail-space transition between any two poses guarantees curved corners can never be clipped
+  const runRailTransition = (
+    targetPos: THREE.Vector3,
+    targetLook: THREE.Vector3,
+    duration: number,
+    isExit: boolean,
+    wallMargin: number
+  ) => {
+    const cam = get().camera as THREE.PerspectiveCamera
+    const startCam = findClosestPointOnLoop(cam.position.x, cam.position.z)
+    const endCam = findClosestPointOnLoop(targetPos.x, targetPos.z)
+    const startLook = findClosestPointOnLoop(lookAtRef.current.x, lookAtRef.current.z)
+    const endLook = findClosestPointOnLoop(targetLook.x, targetLook.z)
+
+    const dCamS = loopDelta(startCam.s, endCam.s)
+    const dLookS = loopDelta(startLook.s, endLook.s)
+    const startY = cam.position.y
+    const endY = targetPos.y
+    const startLookY = lookAtRef.current.y
+    const endLookY = targetLook.y
+    const state = { t: 0 }
+
+    isTransitioningRef.current = true
+    isCameraExitingRef.current = isExit
+
+    tweenRailRef.current = gsap.to(state, {
+      t: 1,
+      duration,
+      ease: 'power3.inOut',
+      onUpdate: () => {
+        const t = state.t
+        railToWorld(
+          startCam.s + dCamS * t,
+          THREE.MathUtils.lerp(startCam.lat, endCam.lat, t),
+          THREE.MathUtils.lerp(startY, endY, t),
+          cam.position,
+          wallMargin
+        )
+        // Allow lookAt slightly closer to walls so framing stays centered on paintings
+        railToWorld(
+          startLook.s + dLookS * t,
+          THREE.MathUtils.lerp(startLook.lat, endLook.lat, t),
+          THREE.MathUtils.lerp(startLookY, endLookY, t),
+          lookAtRef.current,
+          0.01
+        )
+        cameraSRef.current = wrapS(startCam.s + dCamS * t)
+        cam.lookAt(lookAtRef.current)
+      },
+      onComplete: () => {
+        clampPositionInsideLoop(cam.position.copy(targetPos), wallMargin)
+        lookAtRef.current.copy(targetLook)
+        cam.lookAt(lookAtRef.current)
+        cameraSRef.current = wrapS(scrollSTargetRef.current)
+        isTransitioningRef.current = false
+        isCameraExitingRef.current = false
+      },
+    })
   }
 
   useEffect(() => {
@@ -144,11 +197,12 @@ export function CameraRig({
     const startBias = getWallBiasAtS(startS)
     smoothSRef.current = startS
     smoothWallBiasRef.current = startBias
-    const pose = getCorridorCameraPoseAtS(startS, startBias, aspect)
+    cameraUnwrappedSRef.current = startS
+    const pose = getCorridorCameraPoseAtS(startS, startBias, aspect, 0)
     const cam = get().camera as THREE.PerspectiveCamera
     cam.fov = targetFov
     cam.updateProjectionMatrix()
-    camera.position.copy(pose.position)
+    clampPositionInsideLoop(camera.position.copy(pose.position))
     lookAtRef.current.copy(pose.lookAt)
     camera.lookAt(lookAtRef.current)
     cameraSRef.current = wrapS(startS)
@@ -160,9 +214,9 @@ export function CameraRig({
     if (focusedBayId === prevId) return
     prevFocusedRef.current = focusedBayId
 
-    tweenPosRef.current?.kill()
-    tweenLookRef.current?.kill()
+    tweenRailRef.current?.kill()
     tweenGlideRef.current?.kill()
+    isCameraExitingRef.current = false
 
     const cam = get().camera as THREE.PerspectiveCamera
     const prefersReduced =
@@ -175,6 +229,12 @@ export function CameraRig({
       const prevBay = prevId ? bays.find((b) => b.bayId === prevId) ?? null : null
       const scale = getSizeOption(artworkSizes[bay.artwork.id] ?? 'md').scale
       const targetPose = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, focusFov, size.height)
+      clampPositionInsideLoop(targetPose.position, 0.72)
+
+      // Keep unwrapped corridor target aligned cleanly to focused bay
+      smoothSRef.current = scrollSTargetRef.current
+      cameraUnwrappedSRef.current = scrollSTargetRef.current
+      smoothSpeedRef.current = 0
 
       if (prefersReduced) {
         focusGlideSRef.current = wrapS(bay.s)
@@ -213,7 +273,7 @@ export function CameraRig({
               focusFov,
               size.height
             )
-            cam.position.copy(pose.position)
+            clampPositionInsideLoop(cam.position.copy(pose.position), 0.72)
             lookAtRef.current.copy(pose.lookAt)
             cam.lookAt(lookAtRef.current)
           },
@@ -231,31 +291,17 @@ export function CameraRig({
       focusGlideScaleRef.current = scale
       cameraSRef.current = wrapS(bay.s)
 
-      isTransitioningRef.current = true
-      tweenPosRef.current = gsap.to(cam.position, {
-        x: targetPose.position.x,
-        y: targetPose.position.y,
-        z: targetPose.position.z,
-        duration: isMobile ? 0.85 : 1.05,
-        ease: 'power3.inOut',
-        onComplete: () => {
-          isTransitioningRef.current = false
-        },
-      })
-      tweenLookRef.current = gsap.to(lookAtRef.current, {
-        x: targetPose.lookAt.x,
-        y: targetPose.lookAt.y,
-        z: targetPose.lookAt.z,
-        duration: isMobile ? 0.85 : 1.05,
-        ease: 'power3.inOut',
-      })
+      runRailTransition(targetPose.position, targetPose.lookAt, isMobile ? 0.85 : 1.0, false, 0.72)
     } else {
       const targetS = scrollSTargetRef.current
       const targetBias = getWallBiasAtS(targetS)
-      const targetPose = getCorridorCameraPoseAtS(targetS, targetBias, aspect)
+      const targetPose = getCorridorCameraPoseAtS(targetS, targetBias, aspect, 0)
+      clampPositionInsideLoop(targetPose.position, WALL_SAFETY_MARGIN)
       smoothSRef.current = targetS
+      smoothSpeedRef.current = 0
       smoothWallBiasRef.current = targetBias
       scrollVelocityRef.current = 0
+      cameraUnwrappedSRef.current = targetS
       cameraSRef.current = wrapS(targetS)
 
       if (prefersReduced) {
@@ -263,27 +309,11 @@ export function CameraRig({
         lookAtRef.current.copy(targetPose.lookAt)
         cam.lookAt(lookAtRef.current)
         isTransitioningRef.current = false
+        isCameraExitingRef.current = false
         return
       }
 
-      isTransitioningRef.current = true
-      tweenPosRef.current = gsap.to(cam.position, {
-        x: targetPose.position.x,
-        y: targetPose.position.y,
-        z: targetPose.position.z,
-        duration: isMobile ? 0.8 : 0.95,
-        ease: 'power3.inOut',
-        onComplete: () => {
-          isTransitioningRef.current = false
-        },
-      })
-      tweenLookRef.current = gsap.to(lookAtRef.current, {
-        x: targetPose.lookAt.x,
-        y: targetPose.lookAt.y,
-        z: targetPose.lookAt.z,
-        duration: isMobile ? 0.8 : 0.95,
-        ease: 'power3.inOut',
-      })
+      runRailTransition(targetPose.position, targetPose.lookAt, isMobile ? 0.72 : 0.82, true, EXIT_WALL_MARGIN)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusedBayId])
@@ -334,6 +364,7 @@ export function CameraRig({
           }
 
           cam.position.lerp(targetPosScratch.current, damp)
+          clampPositionInsideLoop(cam.position, 0.72)
           lookAtRef.current.lerp(goal.lookAt, damp)
         }
       }
@@ -342,32 +373,43 @@ export function CameraRig({
     }
 
     if (isTransitioningRef.current) {
+      clampPositionInsideLoop(cam.position, EXIT_WALL_MARGIN)
       cam.lookAt(lookAtRef.current)
       return
     }
 
     // Integrate frame-rate-independent touch momentum directly in WebGL render loop
+    // while keeping scroll lead strictly bounded relative to the camera.
     const vel = scrollVelocityRef.current
     if (vel !== 0) {
       const frameScale = dt * 60
-      scrollSTargetRef.current += vel * frameScale
-      const nextVel = vel * Math.pow(0.91, frameScale)
+      scrollSTargetRef.current = THREE.MathUtils.clamp(
+        scrollSTargetRef.current + vel * frameScale,
+        smoothSRef.current - MAX_SCROLL_LEAD,
+        smoothSRef.current + MAX_SCROLL_LEAD
+      )
+      const nextVel = vel * Math.pow(0.90, frameScale)
       scrollVelocityRef.current = Math.abs(nextVel) < 0.008 ? 0 : nextVel
     }
 
-    // Prevent runaway scroll backlog on rapid wheel spins / fast phone flicks
-    const lead = scrollSTargetRef.current - smoothSRef.current
-    if (Math.abs(lead) > MAX_SCROLL_LEAD) {
-      scrollSTargetRef.current = smoothSRef.current + Math.sign(lead) * MAX_SCROLL_LEAD
-    }
-
     // Follow arc-length s smoothly along the loop rail with a hard speed cap
-    const sDamp = 1 - Math.exp(-(isMobile ? 6.4 : 6.0) * dt)
+    const sDamp = 1 - Math.exp(-(isMobile ? 6.0 : 5.8) * dt)
     const rawStep = (scrollSTargetRef.current - smoothSRef.current) * sDamp
     const maxStep = MAX_SCROLL_SPEED * dt
-    smoothSRef.current += THREE.MathUtils.clamp(rawStep, -maxStep, maxStep)
+    const appliedStep = THREE.MathUtils.clamp(rawStep, -maxStep, maxStep)
+    smoothSRef.current += appliedStep
+    cameraUnwrappedSRef.current = smoothSRef.current
     const wrapped = wrapS(smoothSRef.current)
     cameraSRef.current = wrapped
+
+    // Track smoothed linear travel speed so fast scrolling glides dead-center down the room
+    const instSpeed = dt > 0.0001 ? Math.abs(appliedStep / dt) : 0
+    smoothSpeedRef.current = THREE.MathUtils.lerp(
+      smoothSpeedRef.current,
+      instSpeed,
+      1 - Math.exp(-5.0 * dt)
+    )
+    const fastFactor = THREE.MathUtils.smoothstep(smoothSpeedRef.current, 2.2, 8.5)
 
     // Find nearest bay & zone inside useFrame, notify React ONLY when changed!
     if (onActiveChange && bays.length > 0) {
@@ -389,17 +431,15 @@ export function CameraRig({
     }
 
     const targetBias = getWallBiasAtS(wrapped)
-    const biasDamp = 1 - Math.exp(-(isMobile ? 4.4 : 4.2) * dt)
+    const biasDamp = 1 - Math.exp(-(isMobile ? 3.8 : 3.6) * dt)
     smoothWallBiasRef.current = THREE.MathUtils.lerp(
       smoothWallBiasRef.current,
       targetBias,
       biasDamp
     )
 
-    // Ride DIRECTLY along the curved rail pose instead of straight-line Euclidean chord lerp,
-    // so rapid corner scrolling can NEVER cut outside either curved wall!
-    const pose = getCorridorCameraPoseAtS(wrapped, smoothWallBiasRef.current, aspect)
-    const camSmp = sampleLoop(wrapped - (aspect < 0.85 ? 7.0 : 4.15))
+    // Ride DIRECTLY along the curved rail pose & center symmetrically at high scroll speed
+    const pose = getCorridorCameraPoseAtS(wrapped, smoothWallBiasRef.current, aspect, fastFactor)
 
     if (isMobile) {
       targetPosScratch.current.copy(pose.position)
@@ -407,8 +447,9 @@ export function CameraRig({
     } else {
       fwdScratch.current.copy(pose.lookAt).sub(pose.position).normalize()
       rightScratch.current.copy(fwdScratch.current).cross(UP).normalize()
-      const px = smoothPointerRef.current.x * 0.14
-      const py = -smoothPointerRef.current.y * 0.05
+      const parallaxCalm = 1 - fastFactor * 0.72
+      const px = smoothPointerRef.current.x * 0.14 * parallaxCalm
+      const py = -smoothPointerRef.current.y * 0.05 * parallaxCalm
       targetPosScratch.current
         .copy(pose.position)
         .addScaledVector(rightScratch.current, px)
@@ -419,21 +460,8 @@ export function CameraRig({
       targetLookScratch.current.y += py * 0.35
     }
 
-    // Hard geometric containment guard keeps the camera strictly between both curved walls & floor/ceiling
-    const maxLat = HALF_WIDTH - WALL_SAFETY_MARGIN
-    const dxCenter = targetPosScratch.current.x - camSmp.position.x
-    const dzCenter = targetPosScratch.current.z - camSmp.position.z
-    const lat = dxCenter * camSmp.right.x + dzCenter * camSmp.right.z
-    if (Math.abs(lat) > maxLat) {
-      const push = Math.sign(lat) * maxLat - lat
-      targetPosScratch.current.x += camSmp.right.x * push
-      targetPosScratch.current.z += camSmp.right.z * push
-    }
-    targetPosScratch.current.y = THREE.MathUtils.clamp(
-      targetPosScratch.current.y,
-      0.65,
-      WALL_HEIGHT - 0.55
-    )
+    // Global mathematical room containment guarantee: never leave the curved walls or floor/ceiling
+    clampPositionInsideLoop(targetPosScratch.current, WALL_SAFETY_MARGIN)
 
     cam.position.copy(targetPosScratch.current)
     lookAtRef.current.copy(targetLookScratch.current)

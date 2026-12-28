@@ -15,6 +15,8 @@ export const BASE_ART_WIDTH = 1.84
 export const BASE_ART_HEIGHT = 2.3
 export const ART_CENTER_Y = 1.72
 export const CORRIDOR_CAM_Y = 1.62
+export const MAX_SCROLL_LEAD = 4.5
+export const WALL_SAFETY_MARGIN = 1.05
 
 interface LoopVertex {
   x: number
@@ -336,6 +338,111 @@ const innerWallU: number[] = new Array(WALL_LOOKUP_SAMPLES + 1).fill(0)
 export const OUTER_WALL_LENGTH = outerWallU[WALL_LOOKUP_SAMPLES]
 export const INNER_WALL_LENGTH = innerWallU[WALL_LOOKUP_SAMPLES]
 
+/** Precomputed global centerline table for fast, zero-GC exact room containment checks */
+const CONTAINMENT_SAMPLES = 160
+const containmentTable = Array.from({ length: CONTAINMENT_SAMPLES }, (_, i) => {
+  const s = (i / CONTAINMENT_SAMPLES) * LOOP_LENGTH
+  const smp = sampleLoop(s)
+  return {
+    s,
+    x: smp.position.x,
+    z: smp.position.z,
+    rx: smp.right.x,
+    rz: smp.right.z,
+    tx: smp.tangent.x,
+    tz: smp.tangent.z,
+  }
+})
+
+export interface ClosestLoopPoint {
+  s: number
+  centerX: number
+  centerZ: number
+  rightX: number
+  rightZ: number
+  lat: number
+  distSq: number
+}
+
+/**
+ * Finds the exact nearest point on the closed loop centerline to an arbitrary world XZ coordinate.
+ * Searches the full loop globally (zero heap allocations) so containment can never fail even
+ * across rapid scrolling, viewport flips, or exit transitions.
+ */
+export function findClosestPointOnLoop(x: number, z: number): ClosestLoopPoint {
+  let bestIdx = 0
+  let bestDistSq = Infinity
+  for (let i = 0; i < CONTAINMENT_SAMPLES; i++) {
+    const p = containmentTable[i]
+    const dx = x - p.x
+    const dz = z - p.z
+    const d2 = dx * dx + dz * dz
+    if (d2 < bestDistSq) {
+      bestDistSq = d2
+      bestIdx = i
+    }
+  }
+
+  // Refine along tangent within one sample interval using local projection
+  const stepS = LOOP_LENGTH / CONTAINMENT_SAMPLES
+  const base = containmentTable[bestIdx]
+  const proj = (x - base.x) * base.tx + (z - base.z) * base.tz
+  const refinedS = wrapS(base.s + THREE.MathUtils.clamp(proj, -stepS, stepS))
+  const smp = sampleLoop(refinedS)
+  const dx = x - smp.position.x
+  const dz = z - smp.position.z
+  const lat = dx * smp.right.x + dz * smp.right.z
+
+  return {
+    s: refinedS,
+    centerX: smp.position.x,
+    centerZ: smp.position.z,
+    rightX: smp.right.x,
+    rightZ: smp.right.z,
+    lat,
+    distSq: dx * dx + dz * dz,
+  }
+}
+
+/**
+ * Hard mathematical guard keeping any camera point strictly inside both curved gallery walls
+ * as well as between floor and skylight ceiling.
+ */
+export function clampPositionInsideLoop(
+  pos: THREE.Vector3,
+  wallMargin = WALL_SAFETY_MARGIN,
+  yMin = 0.65,
+  yMax = WALL_HEIGHT - 0.55
+): THREE.Vector3 {
+  const maxLat = HALF_WIDTH - wallMargin
+  const closest = findClosestPointOnLoop(pos.x, pos.z)
+  if (Math.abs(closest.lat) > maxLat) {
+    const targetLat = Math.sign(closest.lat) * maxLat
+    pos.x = closest.centerX + closest.rightX * targetLat
+    pos.z = closest.centerZ + closest.rightZ * targetLat
+  }
+  pos.y = THREE.MathUtils.clamp(pos.y, yMin, yMax)
+  return pos
+}
+
+/** Convert rail coordinates (arc-length s, lateral offset from centerline, height y) into world XZ/Y */
+export function railToWorld(
+  rawS: number,
+  lat: number,
+  y: number,
+  out: THREE.Vector3,
+  wallMargin = WALL_SAFETY_MARGIN
+): THREE.Vector3 {
+  const smp = sampleLoop(rawS)
+  const safeLat = THREE.MathUtils.clamp(lat, -(HALF_WIDTH - wallMargin), HALF_WIDTH - wallMargin)
+  out.set(
+    smp.position.x + smp.right.x * safeLat,
+    THREE.MathUtils.clamp(y, 0.65, WALL_HEIGHT - 0.55),
+    smp.position.z + smp.right.z * safeLat
+  )
+  return out
+}
+
 export function loopSToWallU(rawS: number, wall: WallSide): number {
   const s = wrapS(rawS)
   const f = (s / LOOP_LENGTH) * WALL_LOOKUP_SAMPLES
@@ -404,9 +511,11 @@ export interface CameraPose {
 export function getCorridorCameraPoseAtS(
   rawS: number,
   activeWallBias: number,
-  aspect: number
+  aspect: number,
+  centerLock = 0
 ): CameraPose {
   const isNarrow = aspect < 0.85
+  const calm = 1 - THREE.MathUtils.clamp(centerLock, 0, 1)
 
   if (isNarrow) {
     // Closer wide architectural mobile framing: keeps BOTH gallery walls & large nearby works
@@ -415,7 +524,7 @@ export function getCorridorCameraPoseAtS(
     const camBack = 7.0
     const camS = rawS - camBack
     const camSample = sampleLoop(camS)
-    const lateralOffset = THREE.MathUtils.clamp(-wallBias * 0.14, -0.22, 0.22)
+    const lateralOffset = THREE.MathUtils.clamp(-wallBias * 0.14 * calm, -0.22, 0.22)
     const position = camSample.position
       .clone()
       .addScaledVector(camSample.right, lateralOffset)
@@ -423,7 +532,7 @@ export function getCorridorCameraPoseAtS(
 
     const lookAheadS = camS + 10.6
     const lookSample = sampleLoop(lookAheadS)
-    const lookLateral = THREE.MathUtils.clamp(wallBias * 0.18, -0.26, 0.26)
+    const lookLateral = THREE.MathUtils.clamp(wallBias * 0.18 * calm, -0.26, 0.26)
     const lookAt = lookSample.position
       .clone()
       .addScaledVector(lookSample.right, lookLateral)
@@ -436,8 +545,9 @@ export function getCorridorCameraPoseAtS(
   const camS = rawS - camBack
   const camSample = sampleLoop(camS)
 
-  // Intimate sweep brings foreground works large on both flanks while 6–7 nearby paintings curve ahead
-  const lateralOffset = THREE.MathUtils.clamp(-activeWallBias * 0.34 - 0.26, -0.78, 0.56)
+  // Intimate sweep brings foreground works large on both flanks while 6–7 nearby paintings curve ahead;
+  // fades smoothly to dead-center during fast scrolling so both walls stay symmetrically framed.
+  const lateralOffset = THREE.MathUtils.clamp((-activeWallBias * 0.34 - 0.26) * calm, -0.78, 0.56)
   const position = camSample.position
     .clone()
     .addScaledVector(camSample.right, lateralOffset)
@@ -445,7 +555,7 @@ export function getCorridorCameraPoseAtS(
 
   const lookAheadS = camS + 9.4
   const lookSample = sampleLoop(lookAheadS)
-  const lookLateral = THREE.MathUtils.clamp(activeWallBias * 0.42 + 0.32, -0.68, 0.92)
+  const lookLateral = THREE.MathUtils.clamp((activeWallBias * 0.42 + 0.32) * calm, -0.68, 0.92)
   const lookAt = lookSample.position
     .clone()
     .addScaledVector(lookSample.right, lookLateral)

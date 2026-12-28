@@ -24,6 +24,7 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     background-color: var(--gallery-wall);
     color: var(--gallery-ink);
     font-family: var(--font-sans);

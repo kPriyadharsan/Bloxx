@@ -14,6 +14,7 @@ import type { PersistedAdminState } from '../services/customStore'
 import {
   HERO_START_S,
   LOOP_LENGTH,
+  MAX_SCROLL_LEAD,
   buildHangingBays,
   loopDelta,
   sampleLoop,
@@ -104,6 +105,9 @@ export default function App() {
   const leavingTimerRef = useRef<number | null>(null)
   // Live camera arc-length ref shared directly with GalleryScene (ZERO 60fps React re-renders!)
   const cameraSRef = useRef<number>(HERO_START_S)
+  // Unwrapped live camera position & exit-transition lock keep fast inputs strictly bounded
+  const cameraUnwrappedSRef = useRef<number>(HERO_START_S)
+  const isCameraExitingRef = useRef<boolean>(false)
 
   const [bagOpen, setBagOpen] = useState(false)
   const [bagItems, setBagItems] = useState<BagItem[]>(loadSavedBag)
@@ -391,17 +395,23 @@ export default function App() {
     [bagItems]
   )
 
-  // Unbounded smooth wheel scroll around the closed loop with normalized, clamped impulse
-  // so trackpads and free-spin mice never outrun or clip past the curved walls.
+  // Unbounded smooth wheel scroll around the closed loop with normalized, lead-clamped impulse
+  // so trackpads, free-spin mice, and rapid inputs stay strictly centered inside the curved room.
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
       if (activeSection !== 'gallery' || bagOpen || focusedBayId) return
       e.preventDefault()
+      if (isCameraExitingRef.current) return
       scrollVelocityRef.current = 0
       const rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX
       const modeScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 800 : 1
-      const deltaPx = THREE.MathUtils.clamp(rawDelta * modeScale, -220, 220)
-      scrollSTargetRef.current += deltaPx * 0.012
+      const deltaPx = THREE.MathUtils.clamp(rawDelta * modeScale, -160, 160)
+      const anchor = cameraUnwrappedSRef.current
+      scrollSTargetRef.current = THREE.MathUtils.clamp(
+        scrollSTargetRef.current + deltaPx * 0.01,
+        anchor - MAX_SCROLL_LEAD,
+        anchor + MAX_SCROLL_LEAD
+      )
     }
     window.addEventListener('wheel', onWheel, { passive: false })
     return () => window.removeEventListener('wheel', onWheel)
@@ -437,10 +447,16 @@ export default function App() {
           }
         }
       }
+      if (isCameraExitingRef.current) return
       const nextIdx = (activeBayIndex + delta + bays.length) % bays.length
       const nextBay = bays[nextIdx]
       setActiveBayIndex(nextIdx)
-      scrollSTargetRef.current += loopDelta(wrapS(scrollSTargetRef.current), nextBay.s)
+      const anchor = cameraUnwrappedSRef.current
+      scrollSTargetRef.current = THREE.MathUtils.clamp(
+        scrollSTargetRef.current + loopDelta(wrapS(scrollSTargetRef.current), nextBay.s),
+        anchor - MAX_SCROLL_LEAD,
+        anchor + MAX_SCROLL_LEAD
+      )
     },
     [bays, activeBayIndex, focusedBayId, stopInertia]
   )
@@ -700,15 +716,28 @@ export default function App() {
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (!touchStartRef.current || activeSection !== 'gallery' || bagOpen || focusedBayId) return
+    if (isCameraExitingRef.current) {
+      touchStartRef.current = null
+      return
+    }
     const now = performance.now()
     const dt = Math.max(8, now - touchStartRef.current.t)
     const dx = touchStartRef.current.x - e.touches[0].clientX
     const dy = touchStartRef.current.y - e.touches[0].clientY
-    const deltaS = THREE.MathUtils.clamp((dy + dx * 0.9) * 0.028, -2.2, 2.2)
+    const deltaS = THREE.MathUtils.clamp((dy + dx * 0.9) * 0.022, -1.6, 1.6)
     touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: now }
-    const instVel = THREE.MathUtils.clamp((deltaS / dt) * 16.67, -0.65, 0.65)
-    scrollVelocityRef.current = scrollVelocityRef.current * 0.45 + instVel * 0.55
-    scrollSTargetRef.current += deltaS
+    const instVel = THREE.MathUtils.clamp((deltaS / dt) * 16.67, -0.24, 0.24)
+    scrollVelocityRef.current = THREE.MathUtils.clamp(
+      scrollVelocityRef.current * 0.45 + instVel * 0.55,
+      -0.24,
+      0.24
+    )
+    const anchor = cameraUnwrappedSRef.current
+    scrollSTargetRef.current = THREE.MathUtils.clamp(
+      scrollSTargetRef.current + deltaS,
+      anchor - MAX_SCROLL_LEAD,
+      anchor + MAX_SCROLL_LEAD
+    )
   }
 
   const handleTouchEnd = () => {
@@ -721,6 +750,7 @@ export default function App() {
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (e.pointerType !== 'mouse' || activeSection !== 'gallery' || bagOpen || focusedBayId) return
+    if (isCameraExitingRef.current) return
     const target = e.target as HTMLElement | null
     if (target?.closest('button, a, aside, header, input, select, textarea')) return
     scrollVelocityRef.current = 0
@@ -730,11 +760,20 @@ export default function App() {
 
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!dragStartRef.current || e.buttons !== 1) return
+    if (isCameraExitingRef.current) {
+      dragStartRef.current = null
+      return
+    }
     const dx = dragStartRef.current.x - e.clientX
     if (Math.abs(dx) > 6) isDraggingRef.current = true
     if (isDraggingRef.current) {
-      const clampedOffset = THREE.MathUtils.clamp(dx * 0.025, -22, 22)
-      scrollSTargetRef.current = dragStartRef.current.scrollS + clampedOffset
+      const anchor = cameraUnwrappedSRef.current
+      const clampedOffset = THREE.MathUtils.clamp(dx * 0.02, -10, 10)
+      scrollSTargetRef.current = THREE.MathUtils.clamp(
+        dragStartRef.current.scrollS + clampedOffset,
+        anchor - MAX_SCROLL_LEAD,
+        anchor + MAX_SCROLL_LEAD
+      )
     }
   }
 
@@ -845,6 +884,8 @@ export default function App() {
                 isModalOpen={bagOpen || activeSection !== 'gallery'}
                 isMobile={perf.isMobile}
                 cameraSRef={cameraSRef}
+                cameraUnwrappedSRef={cameraUnwrappedSRef}
+                isCameraExitingRef={isCameraExitingRef}
                 onActiveChange={handleActiveChange}
               />
               <GalleryScene

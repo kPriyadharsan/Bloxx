@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { MutableRefObject } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { Environment, Lightformer } from '@react-three/drei'
 import * as THREE from 'three'
 import { FRAME_OPTIONS, getSizeOption } from '../data/artworks'
@@ -14,7 +14,6 @@ import {
   INNER_WALL_LENGTH,
   OUTER_WALL_LENGTH,
   WALL_HEIGHT,
-  WALL_TRANSITIONS,
   buildCeilingBeams,
   createLoopRibbonGeometry,
   createLoopWallGeometry,
@@ -33,9 +32,18 @@ import {
 import { ArtworkFrame } from './ArtworkFrame'
 import type { GalleryBayInstance } from './ArtworkFrame'
 
-// Max GLSL uniform array slots (desktop fills up to 12/14, mobile runs lightweight 6/6 loop!)
+// Max GLSL uniform array slots (desktop fills up to 12/14/4, mobile trims ALU cost cleanly)
 const MAX_WALL_SLOTS = 12
 const MAX_FLOOR_SLOTS = 14
+const MAX_OPP_SLOTS = 4
+
+// Maps mirror camera NDC [-1, 1] directly to render-target UV [0, 1]
+const BIAS_MATRIX = new THREE.Matrix4().set(
+  0.5, 0.0, 0.0, 0.5,
+  0.0, 0.5, 0.0, 0.5,
+  0.0, 0.0, 0.5, 0.5,
+  0.0, 0.0, 0.0, 1.0
+)
 
 const WALL_VERTEX_SHADER = /* glsl */ `
   varying vec2 vUv;
@@ -66,6 +74,12 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
   uniform float uArtBaseW;
   uniform float uArtBaseH;
   uniform float uArtCenterY;
+  uniform float uFocusMode;
+
+  // Cross-wall global-illumination bounce from nearest opposite-wall paintings
+  uniform float uOppCount;
+  uniform vec2 uOppPosXZ[${MAX_OPP_SLOTS}];
+  uniform vec3 uOppColor[${MAX_OPP_SLOTS}];
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -73,17 +87,26 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
     return fract(p.x * p.y);
   }
 
-  void main() {
-    // True LINEAR albedo for warm museum lime plaster (#f3f1ec after ACES + sRGB)
-    vec3 baseWhite = vec3(0.84, 0.828, 0.806);
+  vec3 boostSaturation(vec3 c, float sat) {
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return clamp(mix(vec3(l), c, sat), 0.0, 1.0);
+  }
 
-    float topGrad = smoothstep(2.6, uWallHeight, vUv.y);
-    float bayWave = 0.5 + 0.5 * sin(vUv.x * 1.45 + 0.3);
-    vec3 skyWash = vec3(0.56, 0.74, 0.94);
-    vec3 color = mix(baseWhite, mix(vec3(0.89, 0.89, 0.885), skyWash, 0.24), topGrad * (0.45 + 0.32 * bayWave));
+  void main() {
+    // Pure crisp daylight gallery plaster so jewel-colored radiosity halos pop dramatically
+    vec3 baseWhite = vec3(0.985, 0.982, 0.976);
+
+    // Subtle azure skylight daylight wash + angled sun shafts sweeping across the upper curve
+    float topGrad = smoothstep(2.05, uWallHeight, vUv.y);
+    float bayWave = 0.5 + 0.5 * sin(vUv.x * 1.08 - vUv.y * 0.44 + 0.35);
+    float sunShaft = smoothstep(0.42, 0.96, 0.5 + 0.5 * sin(vUv.x * 0.58 - vUv.y * 0.52));
+    vec3 skyWash = vec3(0.72, 0.86, 1.0);
+    vec3 color = mix(baseWhite, mix(vec3(1.0, 0.998, 0.992), skyWash, 0.24), topGrad * (0.44 + 0.26 * bayWave));
+    color += vec3(0.036, 0.034, 0.030) * sunShaft * smoothstep(0.35, 3.8, vUv.y);
 
     vec3 tintAccum = vec3(0.0);
     float weightAccum = 0.0;
+    float focusMax = 0.0;
 
     for (int i = 0; i < ${MAX_WALL_SLOTS}; i++) {
       if (float(i) >= uArtCount) break;
@@ -91,6 +114,7 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
       float hw = uArtBaseW * 0.5 * s;
       float hh = uArtBaseH * 0.5 * s;
       float focus = uArtFocus[i];
+      focusMax = max(focusMax, focus);
 
       float dx = vUv.x - uArtU[i];
       dx = dx - uWallLen * floor((dx + uWallLen * 0.5) / uWallLen);
@@ -99,39 +123,70 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
       vec2 q = max(abs(d) - vec2(hw, hh), vec2(0.0));
       float dEdge = length(q);
 
-      float bottomFactor = smoothstep(0.15 * hh, -hh * 1.15, d.y);
-      vec3 artHue = mix(uArtColorA[i], uArtColorB[i], bottomFactor * 0.38);
+      float bottomFactor = smoothstep(0.15 * hh, -hh * 1.25, d.y);
+      vec3 artHue = mix(uArtColorA[i], uArtColorB[i], bottomFactor * 0.40);
 
-      float luma = dot(artHue, vec3(0.2126, 0.7152, 0.0722));
-      vec3 vividPigment = clamp(mix(vec3(luma), artHue, 1.32), 0.0, 1.0);
-      vec3 softPigment = mix(vividPigment, vec3(0.88, 0.865, 0.845), 0.11);
+      // Rich saturated backlit-style bounce hue preserved cleanly through ACES tone mapping
+      vec3 vividHue = boostSaturation(artHue, 1.62);
 
-      float innerGlow = exp(-dEdge * mix(1.9, 1.25, focus)) * mix(0.86, 1.28, focus);
-      float haloRadius = mix(1.28, 1.98, focus);
-      float outerGlow = exp(-pow(dEdge / haloRadius, 1.38)) * mix(0.58, 0.88, focus);
+      // Tight vivid radiant core right around the large oak frame + clean crisp bloom
+      float coreDecay = mix(1.62, 0.94, focus);
+      float innerGlow = exp(-dEdge * coreDecay) * mix(1.22, 1.66, focus);
 
-      float ellipDist = length(vec2(d.x / (hw + 1.8), d.y / (hh + 1.45)));
-      float ambientWash = smoothstep(1.42, 0.05, ellipDist) * mix(0.20, 0.42, focus);
+      float haloRadius = mix(0.96, 2.02, focus);
+      float outerGlow = exp(-pow(dEdge / haloRadius, 1.40)) * mix(0.64, 1.06, focus);
 
-      float w = innerGlow + outerGlow + ambientWash;
-      tintAccum += softPigment * w;
+      float ellipDist = length(vec2(d.x / (hw + mix(1.18, 1.88, focus)), d.y / (hh + 1.38)));
+      float ambientWash = smoothstep(1.30, 0.04, ellipDist) * mix(0.18, 0.48, focus);
+
+      // Quiet adjacent neighbor halos while inspecting a single artwork up close
+      float neighborMask = mix(1.0, 0.20, uFocusMode * (1.0 - smoothstep(0.0, 0.45, focus)));
+      float w = (innerGlow + outerGlow + ambientWash) * neighborMask;
+      tintAccum += vividHue * w;
       weightAccum += w;
     }
 
     if (weightAccum > 0.0001) {
-      vec3 avgPigment = tintAccum / weightAccum;
-      float blendAmt = clamp(1.0 - exp(-weightAccum * 1.05), 0.0, 0.90);
-      color = mix(color, avgPigment, blendAmt * 0.80);
-      color *= mix(1.0, 0.92, blendAmt * 0.58);
+      vec3 avgHue = tintAccum / weightAccum;
+      float blendAmt = clamp(1.0 - exp(-weightAccum * 1.12), 0.0, 0.94);
+      // Keep distant white walls crisp while soaking near-frame plaster in vivid luminous color
+      color = mix(color, avgHue, blendAmt * mix(0.84, 0.94, focusMax));
+      // Subtle radiant bounce lift keeps vibrant pastels from darkening under ACES
+      color += avgHue * blendAmt * mix(0.07, 0.11, focusMax);
     }
 
-    float floorAO = smoothstep(0.0, 0.36, vUv.y);
-    color *= mix(0.76, 1.0, floorAO);
+    // Ray-traced style cross-wall multi-bounce radiosity from opposite corridor paintings
+    vec3 oppAccum = vec3(0.0);
+    float oppWeight = 0.0;
+    float oppVertMask = smoothstep(3.4, 0.35, vUv.y) * smoothstep(-0.1, 0.3, vUv.y);
+    if (oppVertMask > 0.001) {
+      for (int j = 0; j < ${MAX_OPP_SLOTS}; j++) {
+        if (float(j) >= uOppCount) break;
+        float distXZ = length(vWorldPos.xz - uOppPosXZ[j]);
+        float reach = exp(-pow(distXZ / 7.2, 2.0));
+        vec3 oppHue = boostSaturation(uOppColor[j], 1.45);
+        oppAccum += oppHue * reach;
+        oppWeight += reach;
+      }
+      if (oppWeight > 0.0001) {
+        vec3 oppAvg = oppAccum / oppWeight;
+        float oppBlend = clamp(oppWeight * 0.14, 0.0, 0.22) * oppVertMask;
+        color = mix(color, mix(color, oppAvg, 0.65), oppBlend);
+      }
+    }
 
-    float ceilAO = smoothstep(uWallHeight, uWallHeight - 0.24, vUv.y);
-    color *= mix(0.88, 1.0, ceilAO);
+    // Subtle terrazzo floor bounce reflection lifting the lower curved wall
+    float floorBounce = exp(-vUv.y * 2.2) * 0.038;
+    color += vec3(0.95, 0.96, 1.0) * floorBounce;
 
-    float grain = (hash21(vUv * 85.0) - 0.5) * 0.011;
+    // Crisp museum cove contact AO where curved plaster meets the glossy terrazzo
+    float floorAO = smoothstep(0.0, 0.34, vUv.y);
+    color *= mix(0.78, 1.0, floorAO);
+
+    float ceilAO = smoothstep(uWallHeight, uWallHeight - 0.22, vUv.y);
+    color *= mix(0.90, 1.0, ceilAO);
+
+    float grain = (hash21(vUv * 88.0) - 0.5) * 0.007;
     color += vec3(grain);
 
     gl_FragColor = vec4(color, 1.0);
@@ -141,13 +196,16 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
 `
 
 const FLOOR_VERTEX_SHADER = /* glsl */ `
+  uniform mat4 uMirrorMatrix;
   varying vec2 vUv;
   varying vec3 vWorldPos;
+  varying vec4 vMirrorCoord;
 
   void main() {
     vUv = uv;
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
+    vMirrorCoord = uMirrorMatrix * wp;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `
@@ -157,8 +215,11 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
 
   varying vec2 vUv;
   varying vec3 vWorldPos;
+  varying vec4 vMirrorCoord;
 
   uniform sampler2D uTerrazzoMap;
+  uniform sampler2D uMirrorMap;
+  uniform float uMirrorEnabled;
   uniform float uWidth;
   uniform float uArtCount;
   uniform vec2 uArtPosXZ[${MAX_FLOOR_SLOTS}];
@@ -166,20 +227,43 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
   uniform float uArtFocus[${MAX_FLOOR_SLOTS}];
   uniform vec3 uArtFloorColor[${MAX_FLOOR_SLOTS}];
 
+  vec3 boostSaturation(vec3 c, float sat) {
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return clamp(mix(vec3(l), c, sat), 0.0, 1.5);
+  }
+
+  // 9-tap glossy stone Poisson blur emulates ray-traced GGX microfacet roughness on honed terrazzo
+  vec3 sampleRoughMirror(vec2 baseUv, float radius, vec2 chipRipple) {
+    vec2 uv = baseUv + chipRipple;
+    vec3 sum = texture2D(uMirrorMap, clamp(uv, 0.002, 0.998)).rgb * 0.22;
+    sum += texture2D(uMirrorMap, clamp(uv + vec2( radius,  0.000), 0.002, 0.998)).rgb * 0.11;
+    sum += texture2D(uMirrorMap, clamp(uv + vec2(-radius,  0.000), 0.002, 0.998)).rgb * 0.11;
+    sum += texture2D(uMirrorMap, clamp(uv + vec2( 0.000,  radius * 1.45), 0.002, 0.998)).rgb * 0.10;
+    sum += texture2D(uMirrorMap, clamp(uv + vec2( 0.000, -radius * 1.45), 0.002, 0.998)).rgb * 0.10;
+    float d = radius * 0.72;
+    sum += texture2D(uMirrorMap, clamp(uv + vec2( d,  d * 1.35), 0.002, 0.998)).rgb * 0.09;
+    sum += texture2D(uMirrorMap, clamp(uv + vec2(-d,  d * 1.35), 0.002, 0.998)).rgb * 0.09;
+    sum += texture2D(uMirrorMap, clamp(uv + vec2( d, -d * 1.35), 0.002, 0.998)).rgb * 0.09;
+    sum += texture2D(uMirrorMap, clamp(uv + vec2(-d, -d * 1.35), 0.002, 0.998)).rgb * 0.09;
+    return sum;
+  }
+
   void main() {
-    vec2 tileUv = vWorldPos.xz * 0.285;
+    vec2 tileUv = vWorldPos.xz * 0.30;
     vec3 terrazzo = texture2D(uTerrazzoMap, tileUv).rgb;
 
+    float stoneLuma = dot(terrazzo, vec3(0.2126, 0.7152, 0.0722));
+    // Smooth cream binder & quartz chips reflect sharper than matte dark aggregate specks
+    float gloss = smoothstep(0.42, 0.93, stoneLuma);
+
     float across = vUv.y / uWidth;
-    float centerLight = exp(-pow((across - 0.5) * 2.1, 2.0));
-    float skylightBay = 0.5 + 0.5 * sin(vWorldPos.x * 0.42 + vWorldPos.z * 0.35);
+    float centerLight = exp(-pow((across - 0.5) * 1.85, 2.0));
+    float skylightBay = 0.5 + 0.5 * sin(vWorldPos.x * 0.52 + vWorldPos.z * 0.38);
 
-    vec3 floorColor = terrazzo * mix(vec3(0.84, 0.825, 0.805), vec3(0.93, 0.955, 0.98), centerLight * (0.58 + 0.30 * skylightBay));
+    // Bright honed gallery terrazzo keeping crisp colorful marble chips visible beneath skylight sheen
+    vec3 floorColor = terrazzo * mix(vec3(0.84, 0.83, 0.82), vec3(0.99, 1.0, 1.02), centerLight * (0.56 + 0.30 * skylightBay));
 
-    float distEdge = min(vUv.y, uWidth - vUv.y);
-    float inlay = smoothstep(0.025, 0.0, abs(distEdge - 0.44));
-    floorColor = mix(floorColor, vec3(0.75, 0.725, 0.69), inlay * 0.55);
-
+    // Vibrant ray-traced multi-bounce colored pigment pools radiating off each painting
     vec3 reflAccum = vec3(0.0);
     float reflWeight = 0.0;
 
@@ -193,30 +277,55 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
       float dAlong = dot(rel, t);
       float focus = uArtFocus[i];
 
-      float alongFalloff = exp(-pow(dAlong / mix(1.6, 2.05, focus), 2.0));
-      float depthFalloff = exp(-pow(max(dPerp, 0.0) / mix(2.75, 3.6, focus), 1.38));
-      float pool = alongFalloff * depthFalloff * mix(0.55, 0.82, focus);
+      float alongFalloff = exp(-pow(dAlong / mix(1.32, 2.0, focus), 2.0));
+      float depthFalloff = exp(-pow(max(dPerp, 0.0) / mix(2.95, 4.1, focus), 1.24));
+      float pool = alongFalloff * depthFalloff * mix(0.86, 1.12, focus);
 
-      float nearWallRefl = exp(-pow(dAlong / 1.02, 2.0)) * exp(-pow((dPerp - 0.6) / 1.25, 2.0)) * mix(0.28, 0.48, focus);
+      float streak = exp(-pow(dAlong / 0.78, 2.0)) * exp(-pow((dPerp - 1.38) / 1.72, 2.0)) * mix(0.62, 0.86, focus);
 
-      float w = pool + nearWallRefl;
-      reflAccum += uArtFloorColor[i] * w;
+      vec3 vividPool = boostSaturation(uArtFloorColor[i], 1.48);
+      float w = pool + streak;
+      reflAccum += vividPool * w;
       reflWeight += w;
     }
 
     if (reflWeight > 0.0001) {
       vec3 avgRefl = reflAccum / reflWeight;
-      float blend = clamp(1.0 - exp(-reflWeight * 1.15), 0.0, 0.70);
-      floorColor = mix(floorColor, avgRefl * 0.94 + vec3(0.06), blend * 0.78);
+      float blend = clamp(1.0 - exp(-reflWeight * 1.34), 0.0, 0.88);
+      floorColor = mix(floorColor, avgRefl * 0.96 + vec3(0.04), blend * 0.68);
     }
 
-    float coveAO = smoothstep(0.0, 0.52, distEdge);
-    floorColor *= mix(0.76, 1.0, coveAO);
+    // Crisp wall-floor cove contact AO grounding the curved walls tightly onto the stone
+    float distEdge = min(vUv.y, uWidth - vUv.y);
+    float coveAO = smoothstep(0.0, 0.36, distEdge);
+    floorColor *= mix(0.75, 1.0, coveAO);
 
-    vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    float fresnel = pow(1.0 - max(viewDir.y, 0.0), 3.0);
-    vec3 skyReflect = vec3(0.70, 0.83, 0.96);
-    floorColor = mix(floorColor, skyReflect, fresnel * (0.24 + 0.16 * centerLight));
+    // Physical Schlick Fresnel grazing reflectance
+    vec3 viewVec = cameraPosition - vWorldPos;
+    float camDist = length(viewVec);
+    vec3 viewDir = viewVec / max(camDist, 0.0001);
+    float cosTheta = clamp(viewDir.y, 0.0, 1.0);
+    float fresnel = 0.22 + 0.68 * pow(1.0 - cosTheta, 2.25);
+
+    if (uMirrorEnabled > 0.5 && vMirrorCoord.w > 0.0001) {
+      vec2 mirrorUv = vMirrorCoord.xy / vMirrorCoord.w;
+      // Velvety honed-terrazzo blur: clear readable painting shapes softened organically with distance
+      float blurRadius = mix(0.0024, 0.0072, smoothstep(0.05, 1.8, distEdge) * 0.62 + smoothstep(3.5, 17.0, camDist) * 0.38);
+      // Micro-facet variation makes reflection shimmer subtly across real marble chips
+      vec2 chipRipple = (terrazzo.rg - 0.5) * 0.0022 * (1.15 - gloss * 0.65);
+      vec3 mirrorColor = sampleRoughMirror(mirrorUv, blurRadius, chipRipple);
+      mirrorColor = boostSaturation(mirrorColor, 1.32);
+
+      // Balanced ray-traced stone reflectance lets speckled terrazzo & vivid pools glow through
+      float reflStrength = clamp(fresnel * mix(0.36, 0.72, gloss), 0.12, 0.46);
+      // Softly attenuate at the deepest wall-floor cove seam so curved walls stay crisply grounded
+      reflStrength *= mix(0.50, 1.0, coveAO);
+      floorColor = mix(floorColor, mirrorColor, reflStrength);
+    } else {
+      // Lightweight glossy sky-sheen fallback for low-end mobile GPUs
+      vec3 skyReflect = vec3(0.84, 0.92, 1.0);
+      floorColor = mix(floorColor, skyReflect, fresnel * (0.28 + 0.22 * centerLight));
+    }
 
     gl_FragColor = vec4(floorColor, 1.0);
     #include <tonemapping_fragment>
@@ -276,21 +385,16 @@ export function GalleryScene({
     const innerWall = createLoopWallGeometry(-HALF_WIDTH, WALL_HEIGHT, 0, SEG, false)
     const floor = createLoopRibbonGeometry(-HALF_WIDTH, HALF_WIDTH, 0, SEG, true)
 
-    const outerBase = createLoopWallGeometry(HALF_WIDTH - 0.015, 0.09, 0, SEG, true)
-    const innerBase = createLoopWallGeometry(-(HALF_WIDTH - 0.015), 0.09, 0, SEG, false)
-
-    const soffitLeft = createLoopRibbonGeometry(-HALF_WIDTH, -2.1, WALL_HEIGHT, SEG, false)
-    const soffitRight = createLoopRibbonGeometry(2.1, HALF_WIDTH, WALL_HEIGHT, SEG, false)
-    const skylightGlass = createLoopRibbonGeometry(-2.45, 2.45, WALL_HEIGHT + 0.56, SEG, false)
-    const cofferLeft = createLoopWallGeometry(-2.1, 0.56, WALL_HEIGHT, SEG, false)
-    const cofferRight = createLoopWallGeometry(2.1, 0.56, WALL_HEIGHT, SEG, true)
+    const soffitLeft = createLoopRibbonGeometry(-HALF_WIDTH, -1.58, WALL_HEIGHT, SEG, false)
+    const soffitRight = createLoopRibbonGeometry(1.58, HALF_WIDTH, WALL_HEIGHT, SEG, false)
+    const skylightGlass = createLoopRibbonGeometry(-1.95, 1.95, WALL_HEIGHT + 0.52, SEG, false)
+    const cofferLeft = createLoopWallGeometry(-1.58, 0.52, WALL_HEIGHT, SEG, false)
+    const cofferRight = createLoopWallGeometry(1.58, 0.52, WALL_HEIGHT, SEG, true)
 
     return {
       outerWall,
       innerWall,
       floor,
-      outerBase,
-      innerBase,
       soffitLeft,
       soffitRight,
       skylightGlass,
@@ -318,6 +422,39 @@ export function GalleryScene({
     return { terrazzo, canvasBump, shadow, skylight, frames }
   }, [perf.terrazzoSize, perf.anisotropy])
 
+  const { gl } = useThree()
+  const floorMeshRef = useRef<THREE.Mesh>(null)
+  const virtualCamRef = useRef(new THREE.PerspectiveCamera())
+  const camPosScratch = useRef(new THREE.Vector3())
+  const camDirScratch = useRef(new THREE.Vector3())
+  const lookScratch = useRef(new THREE.Vector3())
+  const mirrorMatrixScratch = useRef(new THREE.Matrix4())
+  const lastMirrorPosRef = useRef(new THREE.Vector3(NaN, NaN, NaN))
+  const lastMirrorQuatRef = useRef(new THREE.Quaternion(NaN, NaN, NaN, NaN))
+  const lastMirrorFovRef = useRef<number>(NaN)
+
+  // Offscreen planar mirror render target for real-time honed terrazzo floor reflections
+  const mirrorResources = useMemo(() => {
+    const fallbackData = new Uint8Array([255, 255, 255, 255])
+    const fallbackTex = new THREE.DataTexture(fallbackData, 1, 1, THREE.RGBAFormat)
+    fallbackTex.needsUpdate = true
+
+    if (perf.mirrorSize <= 0) {
+      return { rt: null as THREE.WebGLRenderTarget | null, fallbackTex }
+    }
+    const useHalfFloat = gl.capabilities.isWebGL2
+    const rt = new THREE.WebGLRenderTarget(perf.mirrorSize, perf.mirrorSize, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    })
+    rt.texture.generateMipmaps = false
+    return { rt, fallbackTex }
+  }, [perf.mirrorSize, gl])
+
   const createWallMaterial = (wallLen: number) =>
     new THREE.ShaderMaterial({
       vertexShader: WALL_VERTEX_SHADER,
@@ -329,11 +466,15 @@ export function GalleryScene({
         uArtU: { value: new Array<number>(MAX_WALL_SLOTS).fill(0) },
         uArtScale: { value: new Array<number>(MAX_WALL_SLOTS).fill(1) },
         uArtFocus: { value: new Array<number>(MAX_WALL_SLOTS).fill(0) },
-        uArtColorA: { value: Array.from({ length: MAX_WALL_SLOTS }, () => new THREE.Color('#f4f2ee')) },
-        uArtColorB: { value: Array.from({ length: MAX_WALL_SLOTS }, () => new THREE.Color('#f4f2ee')) },
+        uArtColorA: { value: Array.from({ length: MAX_WALL_SLOTS }, () => new THREE.Color('#f8f6f2')) },
+        uArtColorB: { value: Array.from({ length: MAX_WALL_SLOTS }, () => new THREE.Color('#f8f6f2')) },
         uArtBaseW: { value: BASE_ART_WIDTH },
         uArtBaseH: { value: BASE_ART_HEIGHT },
         uArtCenterY: { value: ART_CENTER_Y },
+        uFocusMode: { value: 0 },
+        uOppCount: { value: 0 },
+        uOppPosXZ: { value: Array.from({ length: MAX_OPP_SLOTS }, () => new THREE.Vector2()) },
+        uOppColor: { value: Array.from({ length: MAX_OPP_SLOTS }, () => new THREE.Color('#f8f6f2')) },
       },
       toneMapped: true,
     })
@@ -348,6 +489,9 @@ export function GalleryScene({
         fragmentShader: FLOOR_FRAGMENT_SHADER,
         uniforms: {
           uTerrazzoMap: { value: procedural.terrazzo },
+          uMirrorMap: { value: mirrorResources.rt?.texture ?? mirrorResources.fallbackTex },
+          uMirrorMatrix: { value: new THREE.Matrix4() },
+          uMirrorEnabled: { value: mirrorResources.rt ? 1.0 : 0.0 },
           uWidth: { value: HALF_WIDTH * 2 },
           uArtCount: { value: 0 },
           uArtPosXZ: { value: Array.from({ length: MAX_FLOOR_SLOTS }, () => new THREE.Vector2()) },
@@ -357,12 +501,13 @@ export function GalleryScene({
         },
         toneMapped: true,
       }),
-    [procedural.terrazzo]
+    [procedural.terrazzo, mirrorResources]
   )
 
-  // Pre-allocated uniform slot indices avoid creating & sorting 3 new arrays every frame!
+  // Pre-allocated uniform slot indices avoid creating & sorting arrays every frame
   const focusMapRef = useRef<Map<string, number>>(new Map())
   const scaleMapRef = useRef<Map<string, number>>(new Map())
+  const focusModeRef = useRef(0)
   const rightOrderRef = useRef<number[]>([])
   const leftOrderRef = useRef<number[]>([])
   const floorOrderRef = useRef<number[]>([])
@@ -376,6 +521,7 @@ export function GalleryScene({
     leftOrderRef.current = leftMeta.map((_, i) => i)
     floorOrderRef.current = bayMeta.map((_, i) => i)
     lastSortSRef.current = NaN
+    lastMirrorPosRef.current.set(NaN, NaN, NaN)
   }, [rightMeta, leftMeta, bayMeta])
 
   useEffect(() => {
@@ -387,14 +533,17 @@ export function GalleryScene({
       procedural.skylight.dispose()
       FRAME_OPTIONS.forEach((f) => procedural.frames[f.id]?.dispose())
       disposeSharedPlaqueCache()
+      mirrorResources.rt?.dispose()
+      mirrorResources.fallbackTex.dispose()
       outerWallMaterial.dispose()
       innerWallMaterial.dispose()
       floorMaterial.dispose()
     }
-  }, [geometries, procedural, outerWallMaterial, innerWallMaterial, floorMaterial])
+  }, [geometries, procedural, mirrorResources, outerWallMaterial, innerWallMaterial, floorMaterial])
 
   const maxWallCount = Math.min(perf.wallSlots, MAX_WALL_SLOTS)
   const maxFloorCount = Math.min(perf.floorSlots, MAX_FLOOR_SLOTS)
+  const maxOppCount = perf.isMobile ? 2 : MAX_OPP_SLOTS
 
   const sortIndicesByDistance = (
     indices: number[],
@@ -409,27 +558,41 @@ export function GalleryScene({
     indices.sort((a, b) => dists[a] - dists[b])
   }
 
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05)
     const speed = 1 - Math.exp(-5.5 * dt)
     const activeBayId = bays[activeBayIndex]?.bayId
 
     let dirty = false
+    const targetFocusMode = focusedBayId ? 1.0 : 0.0
+    if (Math.abs(focusModeRef.current - targetFocusMode) > 0.002) {
+      focusModeRef.current = THREE.MathUtils.lerp(focusModeRef.current, targetFocusMode, speed)
+      dirty = true
+    } else if (focusModeRef.current !== targetFocusMode) {
+      focusModeRef.current = targetFocusMode
+      dirty = true
+    }
     for (let i = 0; i < bayMeta.length; i++) {
       const m = bayMeta[i]
       const id = m.bay.bayId
       const targetFocus = focusedBayId === id ? 1.0 : activeBayId === id ? 0.35 : 0.0
       const targetScale = getSizeOption(artworkSizes[m.bay.artwork.id] ?? 'md').scale
-      const curF = focusMapRef.current.get(id) ?? targetFocus
-      const curS = scaleMapRef.current.get(id) ?? targetScale
-      if (Math.abs(curF - targetFocus) > 0.001) {
+      const curF = focusMapRef.current.get(id) ?? 0.0
+      const curS = scaleMapRef.current.get(id) ?? 1.0
+      if (!focusMapRef.current.has(id)) {
+        focusMapRef.current.set(id, targetFocus)
+        dirty = true
+      } else if (Math.abs(curF - targetFocus) > 0.001) {
         focusMapRef.current.set(id, THREE.MathUtils.lerp(curF, targetFocus, speed))
         dirty = true
       } else if (curF !== targetFocus) {
         focusMapRef.current.set(id, targetFocus)
         dirty = true
       }
-      if (Math.abs(curS - targetScale) > 0.001) {
+      if (!scaleMapRef.current.has(id)) {
+        scaleMapRef.current.set(id, targetScale)
+        dirty = true
+      } else if (Math.abs(curS - targetScale) > 0.001) {
         scaleMapRef.current.set(id, THREE.MathUtils.lerp(curS, targetScale, speed))
         dirty = true
       } else if (curS !== targetScale) {
@@ -442,7 +605,7 @@ export function GalleryScene({
       ? bays.find((b) => b.bayId === focusedBayId)?.s ?? cameraSRef.current
       : cameraSRef.current
 
-    // Only re-sort nearest artworks when camera moves > 0.45 m or focus changes (eliminates GC stutter!)
+    // Only re-sort nearest artworks when camera moves > 0.45 m or focus changes
     const moved = Number.isNaN(lastSortSRef.current) || Math.abs(loopDelta(lastSortSRef.current, refS)) > 0.45
     const focusChanged = lastSortFocusRef.current !== focusedBayId
     if (moved || focusChanged) {
@@ -454,55 +617,125 @@ export function GalleryScene({
       dirty = true
     }
 
-    // Skip redundant shader uniform uploads once camera & focus halos have settled
-    if (!dirty) return
+    if (dirty) {
+      const writeWall = (
+        indices: number[],
+        metaList: typeof rightMeta,
+        oppIndices: number[],
+        oppList: typeof rightMeta,
+        mat: THREE.ShaderMaterial
+      ) => {
+        const count = Math.min(indices.length, maxWallCount)
+        mat.uniforms.uArtCount.value = count
+        mat.uniforms.uFocusMode.value = focusModeRef.current
+        for (let i = 0; i < count; i++) {
+          const m = metaList[indices[i]]
+          if (!m) continue
+          mat.uniforms.uArtU.value[i] = m.wallU
+          mat.uniforms.uArtScale.value[i] = scaleMapRef.current.get(m.bay.bayId) ?? 1.0
+          mat.uniforms.uArtFocus.value[i] = focusMapRef.current.get(m.bay.bayId) ?? 0.0
+          mat.uniforms.uArtColorA.value[i].copy(m.colorA)
+          mat.uniforms.uArtColorB.value[i].copy(m.colorB)
+        }
+        const oCount = Math.min(oppIndices.length, maxOppCount)
+        mat.uniforms.uOppCount.value = oCount
+        for (let j = 0; j < oCount; j++) {
+          const om = oppList[oppIndices[j]]
+          if (!om) continue
+          mat.uniforms.uOppPosXZ.value[j].copy(om.posXZ)
+          mat.uniforms.uOppColor.value[j].copy(om.colorA)
+        }
+      }
 
-    const writeWall = (
-      indices: number[],
-      metaList: typeof rightMeta,
-      mat: THREE.ShaderMaterial
-    ) => {
-      const count = Math.min(indices.length, maxWallCount)
-      mat.uniforms.uArtCount.value = count
-      for (let i = 0; i < count; i++) {
-        const m = metaList[indices[i]]
+      writeWall(rightOrderRef.current, rightMeta, leftOrderRef.current, leftMeta, outerWallMaterial)
+      writeWall(leftOrderRef.current, leftMeta, rightOrderRef.current, rightMeta, innerWallMaterial)
+
+      const fCount = Math.min(floorOrderRef.current.length, maxFloorCount)
+      floorMaterial.uniforms.uArtCount.value = fCount
+      for (let i = 0; i < fCount; i++) {
+        const m = bayMeta[floorOrderRef.current[i]]
         if (!m) continue
-        mat.uniforms.uArtU.value[i] = m.wallU
-        mat.uniforms.uArtScale.value[i] = scaleMapRef.current.get(m.bay.bayId) ?? 1.0
-        mat.uniforms.uArtFocus.value[i] = focusMapRef.current.get(m.bay.bayId) ?? 0.0
-        mat.uniforms.uArtColorA.value[i].copy(m.colorA)
-        mat.uniforms.uArtColorB.value[i].copy(m.colorB)
+        floorMaterial.uniforms.uArtPosXZ.value[i].copy(m.posXZ)
+        floorMaterial.uniforms.uArtNormalXZ.value[i].copy(m.normalXZ)
+        floorMaterial.uniforms.uArtFocus.value[i] = focusMapRef.current.get(m.bay.bayId) ?? 0.0
+        floorMaterial.uniforms.uArtFloorColor.value[i].copy(m.floorColor)
       }
     }
 
-    writeWall(rightOrderRef.current, rightMeta, outerWallMaterial)
-    writeWall(leftOrderRef.current, leftMeta, innerWallMaterial)
+    // Real-time planar mirror pass across y = 0 for authentic honed-terrazzo painting & skylight reflections
+    const mirrorRT = mirrorResources.rt
+    const floorMesh = floorMeshRef.current
+    const mainCam = state.camera
+    const curFov = mainCam instanceof THREE.PerspectiveCamera ? mainCam.fov : 44
+    const camMoved =
+      !lastMirrorPosRef.current.equals(mainCam.position) ||
+      !lastMirrorQuatRef.current.equals(mainCam.quaternion) ||
+      lastMirrorFovRef.current !== curFov
 
-    const fCount = Math.min(floorOrderRef.current.length, maxFloorCount)
-    floorMaterial.uniforms.uArtCount.value = fCount
-    for (let i = 0; i < fCount; i++) {
-      const m = bayMeta[floorOrderRef.current[i]]
-      if (!m) continue
-      floorMaterial.uniforms.uArtPosXZ.value[i].copy(m.posXZ)
-      floorMaterial.uniforms.uArtNormalXZ.value[i].copy(m.normalXZ)
-      floorMaterial.uniforms.uArtFocus.value[i] = focusMapRef.current.get(m.bay.bayId) ?? 0.0
-      floorMaterial.uniforms.uArtFloorColor.value[i].copy(m.floorColor)
+    if (mirrorRT && floorMesh && (camMoved || dirty)) {
+      lastMirrorPosRef.current.copy(mainCam.position)
+      lastMirrorQuatRef.current.copy(mainCam.quaternion)
+      lastMirrorFovRef.current = curFov
+
+      mainCam.getWorldPosition(camPosScratch.current)
+      mainCam.getWorldDirection(camDirScratch.current)
+
+      const vCam = virtualCamRef.current
+      if (mainCam instanceof THREE.PerspectiveCamera) {
+        vCam.fov = mainCam.fov
+        vCam.aspect = mainCam.aspect
+        vCam.near = mainCam.near
+        vCam.far = mainCam.far
+        vCam.updateProjectionMatrix()
+      } else {
+        vCam.projectionMatrix.copy(mainCam.projectionMatrix)
+        vCam.projectionMatrixInverse.copy(mainCam.projectionMatrixInverse)
+      }
+      vCam.position.set(camPosScratch.current.x, -camPosScratch.current.y, camPosScratch.current.z)
+      lookScratch.current.set(
+        camPosScratch.current.x + camDirScratch.current.x * 12,
+        -(camPosScratch.current.y + camDirScratch.current.y * 12),
+        camPosScratch.current.z + camDirScratch.current.z * 12
+      )
+      vCam.up.set(0, 1, 0)
+      vCam.lookAt(lookScratch.current)
+      vCam.updateMatrixWorld()
+      vCam.matrixWorldInverse.copy(vCam.matrixWorld).invert()
+
+      mirrorMatrixScratch.current
+        .copy(BIAS_MATRIX)
+        .multiply(vCam.projectionMatrix)
+        .multiply(vCam.matrixWorldInverse)
+      floorMaterial.uniforms.uMirrorMatrix.value.copy(mirrorMatrixScratch.current)
+
+      const renderer = state.gl
+      const prevRT = renderer.getRenderTarget()
+      const prevShadowAuto = renderer.shadowMap.autoUpdate
+      floorMesh.visible = false
+      renderer.shadowMap.autoUpdate = false
+      renderer.setRenderTarget(mirrorRT)
+      renderer.clear()
+      renderer.render(state.scene, vCam)
+      renderer.setRenderTarget(prevRT)
+      renderer.shadowMap.autoUpdate = prevShadowAuto
+      floorMesh.visible = true
     }
   })
 
   const activeBayId = bays[activeBayIndex]?.bayId
+  const focusedBayObj = focusedBayId ? bays.find((b) => b.bayId === focusedBayId) ?? null : null
 
   return (
     <>
-      <color attach="background" args={['#f0eee9']} />
-      <fog attach="fog" args={['#f2f0ec', 22, 46]} />
+      <color attach="background" args={['#faf9f6']} />
+      <fog attach="fog" args={['#faf9f6', 26, 62]} />
 
-      <ambientLight intensity={0.92} color="#faf8f5" />
-      <hemisphereLight args={['#dcebfa', '#e7dfd4', 0.85]} />
+      <ambientLight intensity={1.04} color="#ffffff" />
+      <hemisphereLight args={['#d9eeff', '#f7ede2', 1.02]} />
       <directionalLight
         position={[12, 22, 8]}
-        intensity={0.95}
-        color="#fffbf3"
+        intensity={1.12}
+        color="#fffdfa"
         castShadow={perf.enableShadows}
         shadow-mapSize-width={1024}
         shadow-mapSize-height={1024}
@@ -515,59 +748,65 @@ export function GalleryScene({
         shadow-bias={-0.0005}
       />
 
-      <Environment resolution={perf.envResolution} frames={1} environmentIntensity={0.62}>
+      <Environment resolution={perf.envResolution} frames={1} environmentIntensity={0.78}>
         <Lightformer
           form="rect"
-          intensity={2.1}
-          color="#d5e8fa"
+          intensity={2.4}
+          color="#cce7ff"
           scale={[32, 8, 1]}
           position={[0, 10, 0]}
           rotation={[Math.PI / 2, 0, 0]}
         />
         <Lightformer
           form="rect"
-          intensity={1.1}
-          color="#fff7ea"
+          intensity={1.25}
+          color="#ffe6cc"
           scale={[16, 8, 1]}
           position={[14, 3, 2]}
           rotation={[0, -Math.PI / 2, 0]}
         />
         <Lightformer
           form="rect"
-          intensity={1.0}
-          color="#f4f1eb"
+          intensity={1.15}
+          color="#e4f2ff"
           scale={[16, 8, 1]}
           position={[-14, 3, -2]}
           rotation={[0, Math.PI / 2, 0]}
         />
+        <Lightformer
+          form="rect"
+          intensity={0.9}
+          color="#ffe2ea"
+          scale={[14, 6, 1]}
+          position={[0, 2.5, -14]}
+          rotation={[0, 0, 0]}
+        />
       </Environment>
 
-      {/* Closed Looping Gallery Walls */}
+      {/* Seamless Closed Looping Gallery Walls (no baseboard or vertical pilaster breaks) */}
       <mesh geometry={geometries.outerWall} material={outerWallMaterial} onClick={onBackgroundClick} />
       <mesh geometry={geometries.innerWall} material={innerWallMaterial} onClick={onBackgroundClick} />
 
-      <mesh geometry={geometries.outerBase}>
-        <meshStandardMaterial color="#e8e5df" roughness={0.85} />
-      </mesh>
-      <mesh geometry={geometries.innerBase}>
-        <meshStandardMaterial color="#e8e5df" roughness={0.85} />
-      </mesh>
+      {/* Seamless Closed-Loop Polished Terrazzo Floor with Real-Time Planar Reflections */}
+      <mesh
+        ref={floorMeshRef}
+        geometry={geometries.floor}
+        material={floorMaterial}
+        onClick={onBackgroundClick}
+      />
 
-      {/* Seamless Closed-Loop Terrazzo Floor */}
-      <mesh geometry={geometries.floor} material={floorMaterial} onClick={onBackgroundClick} />
-
-      {/* Skylight Architecture */}
+      {/* Sculpted Curved White Skylight Architecture */}
       <mesh geometry={geometries.soffitLeft}>
-        <meshStandardMaterial color="#f6f4f0" emissive="#ebe8e2" emissiveIntensity={0.42} roughness={0.92} />
+        <meshStandardMaterial color="#fbfaf8" emissive="#f4f3ef" emissiveIntensity={0.56} roughness={0.9} />
       </mesh>
       <mesh geometry={geometries.soffitRight}>
-        <meshStandardMaterial color="#f6f4f0" emissive="#ebe8e2" emissiveIntensity={0.42} roughness={0.92} />
+        <meshStandardMaterial color="#fbfaf8" emissive="#f4f3ef" emissiveIntensity={0.56} roughness={0.9} />
       </mesh>
       <mesh geometry={geometries.cofferLeft}>
-        <meshStandardMaterial color="#eef2f6" emissive="#d8e7f4" emissiveIntensity={0.36} roughness={0.9} />
+        <meshStandardMaterial color="#f5f8fc" emissive="#e3effa" emissiveIntensity={0.44} roughness={0.88} />
       </mesh>
       <mesh geometry={geometries.cofferRight}>
-        <meshStandardMaterial color="#eef2f6" emissive="#d8e7f4" emissiveIntensity={0.36} roughness={0.9} />
+        <meshStandardMaterial color="#f5f8fc" emissive="#e3effa" emissiveIntensity={0.44} roughness={0.88} />
       </mesh>
       <mesh geometry={geometries.skylightGlass}>
         <meshBasicMaterial map={procedural.skylight} />
@@ -580,41 +819,9 @@ export function GalleryScene({
           rotation={[0, beam.rotationY, 0]}
         >
           <boxGeometry args={[beam.width, beam.height, beam.depth]} />
-          <meshStandardMaterial color="#f8f7f4" emissive="#efede9" emissiveIntensity={0.45} roughness={0.9} />
+          <meshStandardMaterial color="#ffffff" emissive="#f8f7f4" emissiveIntensity={0.58} roughness={0.88} />
         </mesh>
       ))}
-
-      {/* Corner & edge vertical pilasters */}
-      {WALL_TRANSITIONS.map((tr, i) => {
-        const outerPos = tr.position.clone().addScaledVector(tr.right, HALF_WIDTH - 0.05)
-        const innerPos = tr.position.clone().addScaledVector(tr.right, -(HALF_WIDTH - 0.05))
-        const isCornerEntry = tr.style === 'corner'
-        return (
-          <group key={`edge-${i}`}>
-            <mesh
-              position={[outerPos.x, WALL_HEIGHT / 2, outerPos.z]}
-              rotation={[0, tr.rotationY, 0]}
-            >
-              <boxGeometry args={[isCornerEntry ? 0.14 : 0.1, WALL_HEIGHT, isCornerEntry ? 0.22 : 0.16]} />
-              <meshStandardMaterial color="#f4f2ee" emissive="#ece9e3" emissiveIntensity={0.22} roughness={0.86} />
-            </mesh>
-            <mesh
-              position={[outerPos.x - tr.right.x * 0.06, WALL_HEIGHT / 2, outerPos.z - tr.right.z * 0.06]}
-              rotation={[0, tr.rotationY, 0]}
-            >
-              <boxGeometry args={[0.025, WALL_HEIGHT, 0.02]} />
-              <meshBasicMaterial color="#cbc6bd" />
-            </mesh>
-            <mesh
-              position={[innerPos.x, WALL_HEIGHT / 2, innerPos.z]}
-              rotation={[0, tr.rotationY, 0]}
-            >
-              <boxGeometry args={[isCornerEntry ? 0.12 : 0.08, WALL_HEIGHT, isCornerEntry ? 0.18 : 0.14]} />
-              <meshStandardMaterial color="#f3f1ed" emissive="#ebe8e2" emissiveIntensity={0.22} roughness={0.86} />
-            </mesh>
-          </group>
-        )
-      })}
 
       {/* Memoized 3D painting frames around the loop */}
       {bays.map((bay) => (
@@ -625,6 +832,12 @@ export function GalleryScene({
           frameId={artworkFrames[bay.artwork.id] ?? bay.artwork.defaultFrame ?? 'oak'}
           isFocused={focusedBayId === bay.bayId}
           isActive={activeBayId === bay.bayId}
+          hiddenInFocus={
+            focusedBayObj !== null &&
+            focusedBayObj.bayId !== bay.bayId &&
+            focusedBayObj.wall === bay.wall &&
+            Math.abs(loopDelta(focusedBayObj.s, bay.s)) < 9.5
+          }
           isMobile={perf.isMobile}
           enableShadows={perf.enableShadows}
           enableBump={perf.enableBump}

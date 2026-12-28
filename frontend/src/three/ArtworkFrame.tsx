@@ -22,6 +22,7 @@ interface ArtworkFrameProps {
   frameId: FrameId
   isFocused: boolean
   isActive: boolean
+  hiddenInFocus?: boolean
   isMobile: boolean
   enableShadows: boolean
   enableBump: boolean
@@ -41,6 +42,7 @@ function ArtworkFrameInner({
   frameId,
   isFocused,
   isActive,
+  hiddenInFocus = false,
   isMobile,
   enableShadows,
   enableBump,
@@ -116,7 +118,7 @@ function ArtworkFrameInner({
     if (plaqueRef.current) {
       const bottomEdge =
         -(BASE_ART_HEIGHT * s) / 2 - (frameId === 'none' ? 0 : frameOpt.moldingWidth * s)
-      plaqueRef.current.position.y = bottomEdge - 0.145
+      plaqueRef.current.position.y = bottomEdge - 0.165
     }
   })
 
@@ -137,20 +139,21 @@ function ArtworkFrameInner({
   return (
     <group
       ref={groupRef}
+      visible={!hiddenInFocus}
       position={[placement.position.x, placement.position.y, placement.position.z]}
       rotation={[0, placement.rotationY, 0]}
     >
       {/* Soft cast drop shadow right on plaster wall surface (replaces costly mobile real-time shadows) */}
       <mesh
         ref={shadowRef}
-        position={[0.02, -0.058, -0.008]}
+        position={[0.025, -0.058, -0.008]}
         scale={[w * sizeOpt.scale * 1.24, h * sizeOpt.scale * 1.24, 1]}
       >
         <planeGeometry args={[1, 1]} />
         <meshBasicMaterial
           map={shadowTexture}
           transparent
-          opacity={isFocused ? 0.85 : isActive ? 0.78 : 0.68}
+          opacity={isFocused ? 0.96 : isActive ? 0.88 : 0.8}
           depthWrite={false}
         />
       </mesh>
@@ -199,9 +202,10 @@ function ArtworkFrameInner({
             map={texture ?? undefined}
             color={texture ? '#ffffff' : artwork.spillColor}
             bumpMap={enableBump ? canvasBump : undefined}
-            bumpScale={0.014}
-            roughness={0.62}
-            metalness={0.02}
+            bumpScale={0.018}
+            roughness={0.44}
+            metalness={0.03}
+            envMapIntensity={0.82}
           />
         </mesh>
 
@@ -218,7 +222,7 @@ function ArtworkFrameInner({
                 map={frameTex}
                 roughness={frameOpt.roughness}
                 metalness={frameOpt.metalness}
-                envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
+                envMapIntensity={frameId === 'brass' ? 1.85 : 0.78}
               />
             </mesh>
             <mesh
@@ -231,7 +235,7 @@ function ArtworkFrameInner({
                 map={frameTex}
                 roughness={frameOpt.roughness}
                 metalness={frameOpt.metalness}
-                envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
+                envMapIntensity={frameId === 'brass' ? 1.85 : 0.78}
               />
             </mesh>
             <mesh
@@ -244,7 +248,7 @@ function ArtworkFrameInner({
                 map={frameTex}
                 roughness={frameOpt.roughness}
                 metalness={frameOpt.metalness}
-                envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
+                envMapIntensity={frameId === 'brass' ? 1.85 : 0.78}
               />
             </mesh>
             <mesh
@@ -257,7 +261,7 @@ function ArtworkFrameInner({
                 map={frameTex}
                 roughness={frameOpt.roughness}
                 metalness={frameOpt.metalness}
-                envMapIntensity={frameId === 'brass' ? 1.4 : 0.5}
+                envMapIntensity={frameId === 'brass' ? 1.85 : 0.78}
               />
             </mesh>
             {/* Inner rabbet shadow lip */}
@@ -280,9 +284,9 @@ function ArtworkFrameInner({
       {/* Wall-mounted title + artist plaque painted cleanly below the frame */}
       <mesh
         ref={plaqueRef}
-        position={[0, -(h * sizeOpt.scale) / 2 - m * sizeOpt.scale - 0.145, -0.004]}
+        position={[0, -(h * sizeOpt.scale) / 2 - m * sizeOpt.scale - 0.165, -0.004]}
       >
-        <planeGeometry args={[0.88, 0.22]} />
+        <planeGeometry args={[0.96, 0.24]} />
         <meshBasicMaterial
           key={plaqueTexture.uuid}
           map={plaqueTexture}

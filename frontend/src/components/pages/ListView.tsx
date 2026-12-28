@@ -109,7 +109,7 @@ export function ListView({
         {/* Clean Museum Grid with Live Frame Preview & Soft Wall Halo */}
         <div className="mt-12 grid grid-cols-1 gap-x-10 gap-y-14 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {filtered.map((art) => {
-            const frame = getFrameOption(artworkFrames[art.id] ?? 'oak')
+            const frame = getFrameOption(artworkFrames[art.id] ?? art.defaultFrame ?? 'oak')
             const isFrameless = frame.id === 'none'
             return (
               <button

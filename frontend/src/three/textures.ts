@@ -26,8 +26,8 @@ export function createTerrazzoTexture(size = 1024, anisotropy = 8): THREE.Canvas
   const rand = mulberry32(4207)
   const scale = size / 1024
 
-  // Luminous warm off-white mineral cement base
-  ctx.fillStyle = '#ece9e3'
+  // Bright luminous gallery cream-white terrazzo base
+  ctx.fillStyle = '#f5f3ef'
   ctx.fillRect(0, 0, size, size)
 
   // Subtle tonal stone wash
@@ -38,26 +38,26 @@ export function createTerrazzoTexture(size = 1024, anisotropy = 8): THREE.Canvas
     const r = (24 + rand() * 88) * scale
     const grad = ctx.createRadialGradient(x, y, 0, x, y, r)
     const warm = rand() > 0.5
-    grad.addColorStop(0, warm ? 'rgba(232, 224, 214, 0.14)' : 'rgba(246, 245, 242, 0.16)')
-    grad.addColorStop(1, 'rgba(236, 233, 227, 0)')
+    grad.addColorStop(0, warm ? 'rgba(244, 238, 232, 0.18)' : 'rgba(255, 255, 255, 0.22)')
+    grad.addColorStop(1, 'rgba(245, 243, 239, 0)')
     ctx.fillStyle = grad
     ctx.beginPath()
     ctx.arc(x, y, r, 0, Math.PI * 2)
     ctx.fill()
   }
 
-  // Curated terrazzo aggregate palette (subtle, refined, gallery-appropriate)
+  // Lively refined gallery terrazzo marble chips matching the reference floor
   const chipPalette = [
-    '#d9c6bc', // soft blush stone
-    '#c7a594', // muted terracotta
-    '#d5cab7', // warm sand
-    '#aeb9bd', // cool slate mist
-    '#b8c2b1', // pale sage chip
-    '#e0d8cc', // chalk pebble
-    '#b99d8d', // warm taupe
-    '#cfaeb1', // dusty rose chip
-    '#dfd5a9', // faint ochre
-    '#a3a09b', // subtle charcoal speck
+    '#dc9e98', // blush coral stone
+    '#cf8771', // terracotta chip
+    '#c8b99f', // warm sand
+    '#8fa9b8', // cool sky slate
+    '#9bb99f', // soft sage mint
+    '#e2d9cb', // chalk ivory
+    '#ba907a', // muted amber stone
+    '#ce90a4', // dusty rose pebble
+    '#dfc57d', // sunny honey ochre
+    '#8492a0', // pewter blue-grey
   ]
 
   const margin = 40 * scale
@@ -235,12 +235,12 @@ export function createFrameTexture(frameId: FrameId): THREE.CanvasTexture {
       ctx.stroke()
     }
   } else {
-    // Natural European white oak (default)
-    ctx.fillStyle = '#ae8055'
+    // Warm honey-toned European white oak matching gallery frames
+    ctx.fillStyle = '#b98856'
     ctx.fillRect(0, 0, w, h)
-    for (let i = 0; i < 145; i++) {
+    for (let i = 0; i < 150; i++) {
       const y = rand() * h
-      ctx.strokeStyle = rand() > 0.46 ? 'rgba(122,82,48,0.28)' : 'rgba(210,174,132,0.26)'
+      ctx.strokeStyle = rand() > 0.44 ? 'rgba(130,86,48,0.28)' : 'rgba(222,184,136,0.28)'
       ctx.lineWidth = 0.8 + rand() * 2.1
       ctx.beginPath()
       ctx.moveTo(0, y)
@@ -269,18 +269,18 @@ export function createFrameShadowTexture(): THREE.CanvasTexture {
 
   ctx.clearRect(0, 0, size, size)
 
-  // Soft outer ambient shadow
+  // Soft outer ambient shadow cast softly downward/right like museum skylight bounce
   ctx.save()
   ctx.filter = 'blur(18px)'
-  ctx.fillStyle = 'rgba(28, 24, 20, 0.34)'
-  ctx.fillRect(36, 42, size - 72, size - 74)
+  ctx.fillStyle = 'rgba(20, 18, 16, 0.38)'
+  ctx.fillRect(42, 46, size - 72, size - 72)
   ctx.restore()
 
   // Tighter crisp inner contact shadow
   ctx.save()
   ctx.filter = 'blur(6px)'
-  ctx.fillStyle = 'rgba(24, 20, 16, 0.38)'
-  ctx.fillRect(42, 42, size - 84, size - 80)
+  ctx.fillStyle = 'rgba(16, 14, 12, 0.42)'
+  ctx.fillRect(44, 44, size - 82, size - 80)
   ctx.restore()
 
   const tex = new THREE.CanvasTexture(canvas)
@@ -376,9 +376,9 @@ export function createSkylightTexture(): THREE.CanvasTexture {
   const rand = mulberry32(314)
 
   const grad = ctx.createLinearGradient(0, 0, 0, h)
-  grad.addColorStop(0, '#8cc5f0')
-  grad.addColorStop(0.5, '#6cb0e8')
-  grad.addColorStop(1, '#98cbf2')
+  grad.addColorStop(0, '#9bd0f8')
+  grad.addColorStop(0.5, '#7bc0f2')
+  grad.addColorStop(1, '#a9d7fa')
   ctx.fillStyle = grad
   ctx.fillRect(0, 0, w, h)
 

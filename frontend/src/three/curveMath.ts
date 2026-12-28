@@ -9,11 +9,11 @@ import type { WallSide } from '../data/artworks'
  * Orientation: Counter-clockwise in XZ (+X right, -Z forward), so unit right = tangent x up
  * ALWAYS points outward toward the outer (right) perimeter wall.
  */
-export const HALF_WIDTH = 3.55
-export const WALL_HEIGHT = 4.65
-export const BASE_ART_WIDTH = 1.42
-export const BASE_ART_HEIGHT = 1.775
-export const ART_CENTER_Y = 1.9
+export const HALF_WIDTH = 3.0
+export const WALL_HEIGHT = 3.92
+export const BASE_ART_WIDTH = 1.84
+export const BASE_ART_HEIGHT = 2.3
+export const ART_CENTER_Y = 1.72
 export const CORRIDOR_CAM_Y = 1.62
 
 interface LoopVertex {
@@ -25,16 +25,17 @@ interface LoopVertex {
   edgeStyle: 'straight' | 'bevel' | 'sweeping'
 }
 
-// Each corner has a deliberately different fillet radius & turn angle so walking feels distinct at every turn!
+// Smooth, generously rounded sculptural corners matching the sweeping white curved museum hall
+// while keeping a long closed ~110 m infinite loop.
 const LOOP_VERTICES: LoopVertex[] = [
-  { x: 16, z: 13, radius: 6.4, cornerLabel: 'South-East Turn', edgeLabel: 'East Nave', edgeStyle: 'straight' },
-  { x: 16, z: -9, radius: 4.8, cornerLabel: 'North-East Corner', edgeLabel: 'Bevel Gallery', edgeStyle: 'bevel' },
-  { x: 9, z: -17, radius: 4.9, cornerLabel: 'Bevel Edge Turn', edgeLabel: 'North Gallery', edgeStyle: 'straight' },
-  { x: -11, z: -17, radius: 10.2, cornerLabel: 'North-West Rotunda', edgeLabel: 'West Shoulder', edgeStyle: 'sweeping' },
-  { x: -20, z: -6, radius: 6.8, cornerLabel: 'West Bend', edgeLabel: 'West Cloister', edgeStyle: 'straight' },
-  { x: -20, z: 9, radius: 4.8, cornerLabel: 'South-West Corner', edgeLabel: 'South-West Wing', edgeStyle: 'bevel' },
-  { x: -11, z: 16, radius: 8.2, cornerLabel: 'South Curve', edgeLabel: 'South Gallery', edgeStyle: 'straight' },
-  { x: 7, z: 16, radius: 5.8, cornerLabel: 'East Return Edge', edgeLabel: 'Entry Promenade', edgeStyle: 'bevel' },
+  { x: 16, z: 12, radius: 8.6, cornerLabel: 'South Curve', edgeLabel: 'East Gallery', edgeStyle: 'sweeping' },
+  { x: 16, z: -9, radius: 7.4, cornerLabel: 'North-East Arc', edgeLabel: 'Upper Wing', edgeStyle: 'sweeping' },
+  { x: 9, z: -17, radius: 7.8, cornerLabel: 'North Bend', edgeLabel: 'North Arcade', edgeStyle: 'sweeping' },
+  { x: -11, z: -17, radius: 11.2, cornerLabel: 'North-West Rotunda', edgeLabel: 'West Arc', edgeStyle: 'sweeping' },
+  { x: -20, z: -6, radius: 8.4, cornerLabel: 'West Gallery', edgeLabel: 'West Hall', edgeStyle: 'sweeping' },
+  { x: -20, z: 9, radius: 7.6, cornerLabel: 'South-West Arc', edgeLabel: 'South-West Wing', edgeStyle: 'sweeping' },
+  { x: -11, z: 16, radius: 9.8, cornerLabel: 'South Rotunda', edgeLabel: 'South Gallery', edgeStyle: 'sweeping' },
+  { x: 7, z: 16, radius: 8.2, cornerLabel: 'Entry Curve', edgeLabel: 'Main Hall', edgeStyle: 'sweeping' },
 ]
 
 interface StraightSegment {
@@ -408,46 +409,47 @@ export function getCorridorCameraPoseAtS(
   const isNarrow = aspect < 0.85
 
   if (isNarrow) {
-    // Centered wide architectural mobile framing: keeps BOTH gallery walls & upcoming works
+    // Closer wide architectural mobile framing: keeps BOTH gallery walls & large nearby works
     // visible simultaneously while gently leaning toward the active painting (zero sudden cuts).
     const wallBias = THREE.MathUtils.clamp(activeWallBias, -1, 1)
-    const camBack = 9.8
+    const camBack = 7.0
     const camS = rawS - camBack
     const camSample = sampleLoop(camS)
-    const lateralOffset = THREE.MathUtils.clamp(-wallBias * 0.16, -0.25, 0.25)
+    const lateralOffset = THREE.MathUtils.clamp(-wallBias * 0.14, -0.22, 0.22)
     const position = camSample.position
       .clone()
       .addScaledVector(camSample.right, lateralOffset)
       .setY(1.66)
 
-    const lookAheadS = camS + 12.2
+    const lookAheadS = camS + 10.6
     const lookSample = sampleLoop(lookAheadS)
-    const lookLateral = THREE.MathUtils.clamp(wallBias * 0.22, -0.3, 0.3)
+    const lookLateral = THREE.MathUtils.clamp(wallBias * 0.18, -0.26, 0.26)
     const lookAt = lookSample.position
       .clone()
       .addScaledVector(lookSample.right, lookLateral)
-      .setY(1.74)
+      .setY(1.72)
 
     return { position, lookAt }
   }
 
-  const camBack = 6.1
+  const camBack = 4.15
   const camS = rawS - camBack
   const camSample = sampleLoop(camS)
 
-  const lateralOffset = THREE.MathUtils.clamp(-activeWallBias * 0.56 - 0.14, -1.05, 0.9)
+  // Intimate sweep brings foreground works large on both flanks while 6–7 nearby paintings curve ahead
+  const lateralOffset = THREE.MathUtils.clamp(-activeWallBias * 0.34 - 0.26, -0.78, 0.56)
   const position = camSample.position
     .clone()
     .addScaledVector(camSample.right, lateralOffset)
     .setY(CORRIDOR_CAM_Y)
 
-  const lookAheadS = camS + 10.6
+  const lookAheadS = camS + 9.4
   const lookSample = sampleLoop(lookAheadS)
-  const lookLateral = THREE.MathUtils.clamp(activeWallBias * 0.72 + 0.28, -1.1, 1.35)
+  const lookLateral = THREE.MathUtils.clamp(activeWallBias * 0.42 + 0.32, -0.68, 0.92)
   const lookAt = lookSample.position
     .clone()
     .addScaledVector(lookSample.right, lookLateral)
-    .setY(1.78)
+    .setY(1.70)
 
   return { position, lookAt }
 }
@@ -503,18 +505,18 @@ export function getFocusCameraPoseAtS(
     return { position, lookAt: target }
   }
 
-  const desiredHeightFrac = isTablet ? 0.62 : 0.68
+  const desiredHeightFrac = isTablet ? 0.62 : 0.69
   const distV = (artHeight * 0.5) / (tanHalf * desiredHeightFrac)
   const distH = (artWidth * 0.5) / (tanHalf * aspect * 0.34)
-  const dist = THREE.MathUtils.clamp(Math.max(distV, distH), 2.65, 3.85)
+  const dist = THREE.MathUtils.clamp(Math.max(distV, distH), 3.75, Math.min(5.05, maxSafeDist))
 
   const halfVisibleW = dist * tanHalf * aspect
-  const shiftRight = halfVisibleW * (isTablet ? 0.32 : 0.34)
+  const shiftRight = halfVisibleW * (isTablet ? 0.33 : 0.355)
 
   const target = placement.position
     .clone()
     .addScaledVector(placement.viewerRight, shiftRight)
-    .add(new THREE.Vector3(0, -0.04, 0))
+    .add(new THREE.Vector3(0, -0.02, 0))
   const position = target.clone().addScaledVector(placement.normal, dist)
 
   return { position, lookAt: target }
@@ -662,39 +664,21 @@ export function buildCeilingBeams(): CeilingBeamSpec[] {
   let idx = 0
 
   for (const seg of SEGMENTS) {
-    if (seg.kind === 'arc') {
-      // Sleek radial louver slats across curved skylight corners
-      const count = Math.max(3, Math.round(seg.length / 1.45))
-      for (let i = 0; i <= count; i++) {
-        const s = seg.sStart + (i / count) * seg.length
-        const smp = sampleLoop(s)
-        const rotY = Math.atan2(smp.tangent.x, smp.tangent.z)
-        beams.push({
-          position: new THREE.Vector3(smp.position.x, WALL_HEIGHT + 0.14, smp.position.z),
-          rotationY: rotY,
-          width: 4.5,
-          height: 0.24,
-          depth: 0.2,
-          key: `arc-beam-${idx++}`,
-        })
-      }
-    } else {
-      // Wider architectural gallery bays down straight pavilion wings & diagonal bevels
-      const spacing = seg.style === 'bevel' ? 3.2 : 4.2
-      const count = Math.max(2, Math.round(seg.length / spacing))
-      for (let i = 1; i < count; i++) {
-        const s = seg.sStart + (i / count) * seg.length
-        const smp = sampleLoop(s)
-        const rotY = Math.atan2(smp.tangent.x, smp.tangent.z)
-        beams.push({
-          position: new THREE.Vector3(smp.position.x, WALL_HEIGHT + 0.18, smp.position.z),
-          rotationY: rotY,
-          width: 4.55,
-          height: 0.34,
-          depth: seg.style === 'bevel' ? 0.36 : 0.28,
-          key: `str-beam-${idx++}`,
-        })
-      }
+    // Sleek continuous radial louver ribs overhead arcing gracefully around the skylight ribbon
+    const spacing = seg.kind === 'arc' ? 1.55 : 2.35
+    const count = Math.max(2, Math.round(seg.length / spacing))
+    for (let i = 0; i < count; i++) {
+      const s = seg.sStart + (i / count) * seg.length
+      const smp = sampleLoop(s)
+      const rotY = Math.atan2(smp.tangent.x, smp.tangent.z)
+      beams.push({
+        position: new THREE.Vector3(smp.position.x, WALL_HEIGHT + 0.14, smp.position.z),
+        rotationY: rotY,
+        width: 3.45,
+        height: 0.22,
+        depth: 0.24,
+        key: `skylight-rib-${idx++}`,
+      })
     }
   }
 
@@ -702,9 +686,9 @@ export function buildCeilingBeams(): CeilingBeamSpec[] {
 }
 
 /**
- * Generates curated gallery hanging bays around the full 118 m closed loop.
- * - Outer wall gets lush rhythmic bays (~4.5–5.2 m apart) along both straights & curves.
- * - Inner wall gets curated staggered bays strictly on straights/gentle edges (avoiding sharp tight inner corners!).
+ * Generates lush rhythmic gallery hanging bays around the entire smooth sweeping closed loop.
+ * Outer wall places paintings ~4.0 m apart so 5–7 vibrant works recede gracefully along the arc
+ * while leaving generous breathing white plaster around every painting during close-up focus.
  */
 export interface HangingBay {
   bayIndex: number
@@ -713,27 +697,20 @@ export interface HangingBay {
 }
 
 export function buildHangingBays(totalArtworks: number): HangingBay[] {
-  const outerCount = Math.max(18, Math.min(28, Math.max(22, totalArtworks)))
+  const outerCount = Math.max(34, Math.min(38, Math.max(36, totalArtworks)))
   const rawBays: { s: number; wall: WallSide }[] = []
 
-  // Outer wall bays evenly distributed around the entire 118 m circuit
+  // Tightly spaced outer wall bays (~3.35 m c-t-c) match the lush colonnade rhythm of the reference
   for (let i = 0; i < outerCount; i++) {
     const s = wrapS(HERO_START_S + (i / outerCount) * LOOP_LENGTH)
     rawBays.push({ s, wall: 'right' })
   }
 
-  // Inner wall bays strictly on flat/gentle stretches (curvature magnitude <= 0.145)
-  for (const seg of SEGMENTS) {
-    if (seg.kind === 'straight' && seg.length >= 6.0) {
-      const n = seg.length >= 13.0 ? 2 : 1
-      for (let j = 0; j < n; j++) {
-        const frac = n === 1 ? 0.5 : (j + 0.5) / n
-        rawBays.push({ s: wrapS(seg.sStart + frac * seg.length), wall: 'left' })
-      }
-    } else if (seg.kind === 'arc' && seg.radius >= 8.0) {
-      // Sweeping grand rotunda inner curve holds 1 sculptural feature canvas!
-      rawBays.push({ s: wrapS(seg.sStart + seg.length * 0.5), wall: 'left' })
-    }
+  // Paired inner wall bays staggered slightly so both walls frame the viewer closely right from entry
+  const innerCount = Math.round(outerCount * 0.61)
+  for (let j = 0; j < innerCount; j++) {
+    const s = wrapS(HERO_START_S + ((j + 0.36) / innerCount) * LOOP_LENGTH)
+    rawBays.push({ s, wall: 'left' })
   }
 
   // Sort monotonically along the closed loop starting at HERO_START_S

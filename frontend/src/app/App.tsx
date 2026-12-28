@@ -630,10 +630,7 @@ export default function App() {
   const handleMoveArtwork = useCallback(
     (id: string, direction: -1 | 1) => {
       setAdminState((prev) => {
-        const currentIds =
-          prev.orderIds.length > 0
-            ? allManagedArtworks.map((a) => a.id)
-            : allManagedArtworks.map((a) => a.id)
+        const currentIds = allManagedArtworks.map((a) => a.id)
         const idx = currentIds.indexOf(id)
         const swapIdx = idx + direction
         if (idx < 0 || swapIdx < 0 || swapIdx >= currentIds.length) return prev
@@ -787,7 +784,7 @@ export default function App() {
               gl={{
                 antialias: perf.antialias,
                 toneMapping: THREE.ACESFilmicToneMapping,
-                toneMappingExposure: 1.04,
+                toneMappingExposure: 1.03,
                 powerPreference: perf.isMobile ? 'default' : 'high-performance',
               }}
               onCreated={({ gl }) => {

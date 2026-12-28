@@ -12,6 +12,8 @@ export interface RenderProfile {
   enableBump: boolean
   envResolution: number
   antialias: boolean
+  /** Offscreen planar floor reflection texture resolution (0 disables real-time mirror pass on weak mobile GPUs) */
+  mirrorSize: number
 }
 
 /**
@@ -34,6 +36,7 @@ export function detectRenderProfile(): RenderProfile {
       enableBump: true,
       envResolution: 128,
       antialias: true,
+      mirrorSize: 768,
     }
   }
 
@@ -66,6 +69,7 @@ export function detectRenderProfile(): RenderProfile {
       enableBump: false,
       envResolution: 64,
       antialias: dpr < 2,
+      mirrorSize: isLowEnd ? 0 : 384,
     }
   }
 
@@ -83,5 +87,6 @@ export function detectRenderProfile(): RenderProfile {
     enableBump: true,
     envResolution: 128,
     antialias: true,
+    mirrorSize: 768,
   }
 }

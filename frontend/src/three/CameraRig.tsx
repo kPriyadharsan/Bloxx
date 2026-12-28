@@ -51,6 +51,9 @@ export function CameraRig({
   const prevFocusedRef = useRef<string | null>(null)
   const tweenPosRef = useRef<gsap.core.Tween | null>(null)
   const tweenLookRef = useRef<gsap.core.Tween | null>(null)
+  const tweenGlideRef = useRef<gsap.core.Tween | null>(null)
+  const focusGlideSRef = useRef<number>(0)
+  const focusGlideScaleRef = useRef<number>(1)
   const lastReportedBayRef = useRef<number>(-1)
   const lastReportedZoneRef = useRef<string>('')
 
@@ -91,6 +94,7 @@ export function CameraRig({
     return () => {
       tweenPosRef.current?.kill()
       tweenLookRef.current?.kill()
+      tweenGlideRef.current?.kill()
     }
   }, [])
 
@@ -147,11 +151,13 @@ export function CameraRig({
   }, [])
 
   useEffect(() => {
-    if (focusedBayId === prevFocusedRef.current) return
+    const prevId = prevFocusedRef.current
+    if (focusedBayId === prevId) return
     prevFocusedRef.current = focusedBayId
 
     tweenPosRef.current?.kill()
     tweenLookRef.current?.kill()
+    tweenGlideRef.current?.kill()
 
     const cam = get().camera as THREE.PerspectiveCamera
     const prefersReduced =
@@ -161,17 +167,64 @@ export function CameraRig({
     if (focusedBayId) {
       const bay = bays.find((b) => b.bayId === focusedBayId)
       if (!bay) return
+      const prevBay = prevId ? bays.find((b) => b.bayId === prevId) ?? null : null
       const scale = getSizeOption(artworkSizes[bay.artwork.id] ?? 'md').scale
       const targetPose = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, focusFov, size.height)
-      cameraSRef.current = wrapS(bay.s)
 
       if (prefersReduced) {
+        focusGlideSRef.current = wrapS(bay.s)
+        focusGlideScaleRef.current = scale
+        cameraSRef.current = wrapS(bay.s)
         cam.position.copy(targetPose.position)
         lookAtRef.current.copy(targetPose.lookAt)
         cam.lookAt(lookAtRef.current)
         isTransitioningRef.current = false
         return
       }
+
+      // Same-wall switching in close-up view: glide smoothly & linearly along the curved wall arc
+      if (prevBay && prevBay.wall === bay.wall) {
+        const startS = focusGlideSRef.current
+        const startScale = focusGlideScaleRef.current
+        const ds = loopDelta(wrapS(startS), bay.s)
+        const glideState = { s: startS, scale: startScale }
+
+        isTransitioningRef.current = true
+        tweenGlideRef.current = gsap.to(glideState, {
+          s: startS + ds,
+          scale,
+          duration: isMobile ? 0.56 : 0.65,
+          ease: 'power2.inOut',
+          onUpdate: () => {
+            const curS = wrapS(glideState.s)
+            focusGlideSRef.current = curS
+            focusGlideScaleRef.current = glideState.scale
+            cameraSRef.current = curS
+            const pose = getFocusCameraPoseAtS(
+              curS,
+              bay.wall,
+              glideState.scale,
+              aspect,
+              focusFov,
+              size.height
+            )
+            cam.position.copy(pose.position)
+            lookAtRef.current.copy(pose.lookAt)
+            cam.lookAt(lookAtRef.current)
+          },
+          onComplete: () => {
+            focusGlideSRef.current = wrapS(bay.s)
+            focusGlideScaleRef.current = scale
+            cameraSRef.current = wrapS(bay.s)
+            isTransitioningRef.current = false
+          },
+        })
+        return
+      }
+
+      focusGlideSRef.current = wrapS(bay.s)
+      focusGlideScaleRef.current = scale
+      cameraSRef.current = wrapS(bay.s)
 
       isTransitioningRef.current = true
       tweenPosRef.current = gsap.to(cam.position, {
@@ -256,6 +309,8 @@ export function CameraRig({
         const bay = bays.find((b) => b.bayId === focusedBayId)
         if (bay) {
           const scale = getSizeOption(artworkSizes[bay.artwork.id] ?? 'md').scale
+          focusGlideSRef.current = wrapS(bay.s)
+          focusGlideScaleRef.current = scale
           const goal = getFocusCameraPoseAtS(bay.s, bay.wall, scale, aspect, focusFov, size.height)
           const damp = 1 - Math.exp(-6.5 * dt)
 

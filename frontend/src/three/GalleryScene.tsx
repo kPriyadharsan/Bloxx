@@ -337,6 +337,7 @@ interface GallerySceneProps {
   bays: GalleryBayInstance[]
   activeBayIndex: number
   focusedBayId: string | null
+  leavingBayId?: string | null
   cameraSRef: MutableRefObject<number>
   perf: RenderProfile
   artworkSizes: Record<string, SizeId>
@@ -351,6 +352,7 @@ export function GalleryScene({
   bays,
   activeBayIndex,
   focusedBayId,
+  leavingBayId = null,
   cameraSRef,
   perf,
   artworkSizes,
@@ -835,6 +837,7 @@ export function GalleryScene({
           hiddenInFocus={
             focusedBayObj !== null &&
             focusedBayObj.bayId !== bay.bayId &&
+            leavingBayId !== bay.bayId &&
             focusedBayObj.wall === bay.wall &&
             Math.abs(loopDelta(focusedBayObj.s, bay.s)) < 9.5
           }

@@ -100,6 +100,8 @@ export default function App() {
   const [activeBayIndex, setActiveBayIndex] = useState<number>(0)
   const [activeZoneName, setActiveZoneName] = useState<string>(() => sampleLoop(HERO_START_S).zoneName)
   const [focusedBayId, setFocusedBayId] = useState<string | null>(null)
+  const [leavingBayId, setLeavingBayId] = useState<string | null>(null)
+  const leavingTimerRef = useRef<number | null>(null)
   // Live camera arc-length ref shared directly with GalleryScene (ZERO 60fps React re-renders!)
   const cameraSRef = useRef<number>(HERO_START_S)
 
@@ -403,23 +405,49 @@ export default function App() {
     return () => window.removeEventListener('wheel', onWheel)
   }, [activeSection, bagOpen, focusedBayId])
 
-  // Step forward or backward infinitely around the closed loop bays
+  // Step forward or backward infinitely around the closed loop bays.
+  // In close-up ("Look closer") view, stay strictly on the SAME wall so transitions glide smoothly.
   const stepBay = useCallback(
     (delta: number) => {
       if (bays.length === 0) return
       stopInertia()
+      if (focusedBayId) {
+        const currentBay = bays.find((b) => b.bayId === focusedBayId)
+        if (currentBay) {
+          const sameWallBays = bays.filter((b) => b.wall === currentBay.wall)
+          if (sameWallBays.length > 0) {
+            const wallPos = sameWallBays.findIndex((b) => b.bayId === currentBay.bayId)
+            const nextBay =
+              sameWallBays[(wallPos + delta + sameWallBays.length) % sameWallBays.length]
+            setLeavingBayId(currentBay.bayId)
+            if (leavingTimerRef.current) window.clearTimeout(leavingTimerRef.current)
+            leavingTimerRef.current = window.setTimeout(() => {
+              setLeavingBayId(null)
+              leavingTimerRef.current = null
+            }, 720)
+            setActiveBayIndex(nextBay.bayIndex)
+            setActiveZoneName(sampleLoop(nextBay.s).zoneName)
+            scrollSTargetRef.current += loopDelta(wrapS(scrollSTargetRef.current), nextBay.s)
+            setFocusedBayId(nextBay.bayId)
+            setQuantity(1)
+            setAddedFeedback(false)
+            return
+          }
+        }
+      }
       const nextIdx = (activeBayIndex + delta + bays.length) % bays.length
       const nextBay = bays[nextIdx]
       setActiveBayIndex(nextIdx)
       scrollSTargetRef.current += loopDelta(wrapS(scrollSTargetRef.current), nextBay.s)
-      if (focusedBayId) {
-        setFocusedBayId(nextBay.bayId)
-        setQuantity(1)
-        setAddedFeedback(false)
-      }
     },
     [bays, activeBayIndex, focusedBayId, stopInertia]
   )
+
+  useEffect(() => {
+    return () => {
+      if (leavingTimerRef.current) window.clearTimeout(leavingTimerRef.current)
+    }
+  }, [])
 
   // Keyboard navigation
   useEffect(() => {
@@ -462,8 +490,14 @@ export default function App() {
 
   const focusBay = useCallback((bay: GalleryBayInstance) => {
     stopInertia()
+    if (leavingTimerRef.current) {
+      window.clearTimeout(leavingTimerRef.current)
+      leavingTimerRef.current = null
+    }
+    setLeavingBayId(null)
     updateSection('gallery')
     setActiveBayIndex(bay.bayIndex)
+    setActiveZoneName(sampleLoop(bay.s).zoneName)
     scrollSTargetRef.current += loopDelta(wrapS(scrollSTargetRef.current), bay.s)
     setFocusedBayId(bay.bayId)
     setQuantity(1)
@@ -809,6 +843,7 @@ export default function App() {
                 bays={bays}
                 activeBayIndex={activeBayIndex}
                 focusedBayId={focusedBayId}
+                leavingBayId={leavingBayId}
                 cameraSRef={cameraSRef}
                 perf={perf}
                 artworkSizes={artworkSizes}

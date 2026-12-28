@@ -202,21 +202,21 @@ const WALL_FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
-    // Subtle terrazzo floor bounce reflection lifting the lower curved wall
-    float floorBounce = exp(-vUv.y * 2.2) * 0.038;
-    color += vec3(0.95, 0.96, 1.0) * floorBounce;
+    // Subtle warm golden-terrazzo indirect bounce lifting the lower curved wall naturally
+    float floorBounce = exp(-vUv.y * 1.85) * mix(0.095, 0.048, uFocusMode);
+    color += vec3(1.0, 0.82, 0.40) * floorBounce;
 
     // Crisp museum cove contact AO where curved plaster meets the glossy terrazzo
     float floorAO = smoothstep(0.0, 0.34, vUv.y);
-    color *= mix(0.78, 1.0, floorAO);
+    color *= mix(0.76, 1.0, floorAO);
 
     float ceilAO = smoothstep(uWallHeight, uWallHeight - 0.22, vUv.y);
     color *= mix(0.90, 1.0, ceilAO);
 
     // Layer natural golden morning sunlight AFTER halos so walls visibly glow in sunlit zones
-    vec3 warmSun = vec3(1.0, 0.91, 0.72);
+    vec3 warmSun = vec3(1.0, 0.84, 0.46);
     float sunEdgeFade = smoothstep(0.0, 0.20, vUv.y) * smoothstep(uWallHeight, uWallHeight - 0.14, vUv.y);
-    color += warmSun * sunMask * sunEdgeFade * mix(0.32, 0.10, uFocusMode);
+    color += warmSun * sunMask * sunEdgeFade * mix(0.30, 0.10, uFocusMode);
 
     float grain = (hash21(vUv * 88.0) - 0.5) * 0.007;
     color += vec3(grain);
@@ -312,12 +312,21 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
     // Smooth cream binder & quartz chips reflect sharper than matte dark aggregate specks
     float gloss = smoothstep(0.42, 0.93, stoneLuma);
 
+    // Natural architectural warm-gold floor illumination pouring gently down from the overhead skylight
     float across = vUv.y / uWidth;
     float centerLight = exp(-pow((across - 0.5) * 1.85, 2.0));
-    float skylightBay = 0.5 + 0.5 * sin(vWorldPos.x * 0.52 + vWorldPos.z * 0.38);
+    float broadWarm = exp(-pow((across - 0.5) * 1.18, 2.0));
+    float skylightBay = 0.5 + 0.5 * sin(vWorldPos.x * 0.44 + vWorldPos.z * 0.32 + 0.4);
+    float goldenCadence = 0.72 + 0.28 * skylightBay;
 
-    // Bright honed gallery terrazzo keeping crisp colorful marble chips visible beneath skylight sheen
-    vec3 floorColor = terrazzo * mix(vec3(0.84, 0.83, 0.82), vec3(0.99, 1.0, 1.02), centerLight * (0.56 + 0.30 * skylightBay));
+    // Rich sunlit champagne-gold terrazzo toned for ACES Filmic (keeps golden chroma without blowing out to white)
+    vec3 edgeShade = vec3(0.76, 0.71, 0.62);
+    vec3 warmCenter = vec3(1.04, 0.83, 0.42);
+    vec3 floorColor = terrazzo * mix(edgeShade, warmCenter, broadWarm * goldenCadence);
+
+    // Soft organic overhead louver cadence modulating golden daylight naturally across the stone
+    float bayLouver = smoothstep(-0.38, 0.62, sin(dot(vWorldPos.xz, normalize(vec2(0.42, 0.91))) * 1.52));
+    float ambientGold = centerLight * (0.58 + 0.42 * bayLouver) * (0.76 + 0.24 * skylightBay);
 
     // Vibrant ray-traced multi-bounce colored pigment pools radiating off each painting
     vec3 reflAccum = vec3(0.0);
@@ -347,14 +356,14 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
 
     if (reflWeight > 0.0001) {
       vec3 avgRefl = reflAccum / reflWeight;
-      float blend = clamp(1.0 - exp(-reflWeight * 1.34), 0.0, 0.88);
-      floorColor = mix(floorColor, avgRefl * 0.96 + vec3(0.04), blend * 0.68);
+      float blend = clamp(1.0 - exp(-reflWeight * 1.26), 0.0, 0.82);
+      floorColor = mix(floorColor, avgRefl * 0.94 + vec3(0.04, 0.03, 0.01), blend * 0.56);
     }
 
     // Crisp wall-floor cove contact AO grounding the curved walls tightly onto the stone
     float distEdge = min(vUv.y, uWidth - vUv.y);
     float coveAO = smoothstep(0.0, 0.36, distEdge);
-    floorColor *= mix(0.75, 1.0, coveAO);
+    floorColor *= mix(0.72, 1.0, coveAO);
 
     // Physical Schlick Fresnel grazing reflectance
     vec3 viewVec = cameraPosition - vWorldPos;
@@ -370,26 +379,40 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
       // Micro-facet variation makes reflection shimmer subtly across real marble chips
       vec2 chipRipple = (terrazzo.rg - 0.5) * 0.0022 * (1.15 - gloss * 0.65);
       vec3 mirrorColor = sampleRoughMirror(mirrorUv, blurRadius, chipRipple);
-      mirrorColor = boostSaturation(mirrorColor, 1.32);
+      mirrorColor = boostSaturation(mirrorColor, 1.28);
+
+      // Rich warm golden-stone tint inside the honed reflection so mirror & terrazzo feel unified
+      mirrorColor = mix(mirrorColor, mirrorColor * vec3(1.08, 0.90, 0.58), broadWarm * 0.42);
 
       // Balanced ray-traced stone reflectance lets speckled terrazzo & vivid pools glow through
-      float reflStrength = clamp(fresnel * mix(0.36, 0.72, gloss), 0.12, 0.46);
+      float reflStrength = clamp(fresnel * mix(0.32, 0.66, gloss), 0.11, 0.40);
       // Softly attenuate at the deepest wall-floor cove seam so curved walls stay crisply grounded
-      reflStrength *= mix(0.50, 1.0, coveAO);
+      reflStrength *= mix(0.48, 1.0, coveAO);
       floorColor = mix(floorColor, mirrorColor, reflStrength);
     } else {
-      // Lightweight glossy sky-sheen fallback for low-end mobile GPUs
-      vec3 skyReflect = vec3(0.84, 0.92, 1.0);
-      floorColor = mix(floorColor, skyReflect, fresnel * (0.28 + 0.22 * centerLight));
+      // Lightweight glossy warm-gold sky-sheen fallback for low-end mobile GPUs
+      vec3 skyReflect = mix(vec3(0.84, 0.90, 0.96), vec3(1.0, 0.84, 0.42), 0.72 * centerLight);
+      floorColor = mix(floorColor, skyReflect, fresnel * (0.28 + 0.24 * centerLight));
     }
+
+    // Grand natural golden daylight sheen resting softly across the top of the honed terrazzo
+    // (balanced chroma avoids ACES highlight desaturation so the glow stays warm honey-gold, never white)
+    vec3 honeyGold = vec3(0.98, 0.76, 0.26);
+    float distFade = smoothstep(1.0, 6.0, camDist);
+    float grazingGold = ambientGold * (0.065 + 0.135 * fresnel * mix(0.55, 1.15, gloss) * (0.62 + 0.38 * distFade));
+    floorColor = mix(floorColor, floorColor * vec3(1.05, 0.90, 0.58) + honeyGold * 0.16, clamp(grazingGold * 1.45, 0.0, 0.52) * coveAO);
 
     // Matching diagonal warm morning sunlight pools & subtle marble sparkle aligned with the walls
     vec3 sunDir = normalize(vec3(-0.56, 0.72, -0.41));
     vec2 roofXZ = vWorldPos.xz + sunDir.xz * (uWallHeight / sunDir.y);
-    float acrossBias = smoothstep(0.06, 0.34, across) * smoothstep(1.02, 0.80, across);
+    float acrossBias = smoothstep(0.05, 0.32, across) * smoothstep(1.02, 0.78, across);
     float floorSunMask = computeSkylightSunMask(roofXZ) * acrossBias;
-    vec3 warmSun = vec3(1.0, 0.915, 0.73);
-    floorColor += warmSun * floorSunMask * (0.24 + 0.12 * gloss * fresnel);
+    vec3 warmSun = vec3(1.0, 0.80, 0.32);
+    floorColor += warmSun * floorSunMask * (0.18 + 0.13 * gloss * fresnel);
+
+    // Delicate honey-gold specular catch right down the central crown of the corridor
+    float crownHighlight = pow(max(1.0 - cosTheta, 0.0), 2.8) * centerLight * mix(0.45, 1.0, gloss);
+    floorColor += vec3(1.0, 0.82, 0.36) * crownHighlight * (0.11 + 0.07 * bayLouver) * coveAO;
 
     gl_FragColor = vec4(floorColor, 1.0);
     #include <tonemapping_fragment>
@@ -907,11 +930,11 @@ export function GalleryScene({
       <fog attach="fog" args={['#faf9f6', 26, 62]} />
 
       <ambientLight intensity={0.98} color="#f8fbff" />
-      <hemisphereLight args={['#cce8ff', '#f7ead8', 0.96]} />
+      <hemisphereLight args={['#d9ecff', '#f3d8a3', 1.0]} />
       <directionalLight
         position={[-22, 28, -16]}
-        intensity={1.18}
-        color="#fff5df"
+        intensity={1.24}
+        color="#ffefcc"
         castShadow={perf.enableShadows}
         shadow-mapSize-width={1024}
         shadow-mapSize-height={1024}
@@ -948,6 +971,14 @@ export function GalleryScene({
           scale={[16, 8, 1]}
           position={[-14, 3, -2]}
           rotation={[0, Math.PI / 2, 0]}
+        />
+        <Lightformer
+          form="rect"
+          intensity={1.45}
+          color="#ffe3b0"
+          scale={[26, 12, 1]}
+          position={[0, -2, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
         />
         <Lightformer
           form="rect"
@@ -998,8 +1029,9 @@ export function GalleryScene({
             <planeGeometry args={[3.4, WALL_HEIGHT * 1.18]} />
             <meshBasicMaterial
               map={procedural.sunShaft}
+              color="#ffe9b8"
               transparent
-              opacity={focusedBayId ? 0.015 : 0.16}
+              opacity={focusedBayId ? 0.015 : 0.21}
               blending={THREE.AdditiveBlending}
               depthWrite={false}
               side={THREE.DoubleSide}

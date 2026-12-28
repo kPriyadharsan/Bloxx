@@ -30,7 +30,7 @@ import {
   disposeSharedPlaqueCache,
 } from './textures'
 import { ArtworkFrame } from './ArtworkFrame'
-import type { GalleryBayInstance } from './ArtworkFrame'
+import type { GalleryBayInstance, SharedArtworkResources } from './ArtworkFrame'
 
 // Max GLSL uniform array slots (desktop fills up to 12/14/4, mobile trims ALU cost cleanly)
 const MAX_WALL_SLOTS = 12
@@ -220,6 +220,7 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uTerrazzoMap;
   uniform sampler2D uMirrorMap;
   uniform float uMirrorEnabled;
+  uniform float uMirrorMobile;
   uniform float uWidth;
   uniform float uArtCount;
   uniform vec2 uArtPosXZ[${MAX_FLOOR_SLOTS}];
@@ -232,19 +233,28 @@ const FLOOR_FRAGMENT_SHADER = /* glsl */ `
     return clamp(mix(vec3(l), c, sat), 0.0, 1.5);
   }
 
-  // 9-tap glossy stone Poisson blur emulates ray-traced GGX microfacet roughness on honed terrazzo
+  // Fast 5-tap cross blur on mobile vs 9-tap Poisson GGX blur on desktop
   vec3 sampleRoughMirror(vec2 baseUv, float radius, vec2 chipRipple) {
     vec2 uv = baseUv + chipRipple;
-    vec3 sum = texture2D(uMirrorMap, clamp(uv, 0.002, 0.998)).rgb * 0.22;
-    sum += texture2D(uMirrorMap, clamp(uv + vec2( radius,  0.000), 0.002, 0.998)).rgb * 0.11;
-    sum += texture2D(uMirrorMap, clamp(uv + vec2(-radius,  0.000), 0.002, 0.998)).rgb * 0.11;
-    sum += texture2D(uMirrorMap, clamp(uv + vec2( 0.000,  radius * 1.45), 0.002, 0.998)).rgb * 0.10;
-    sum += texture2D(uMirrorMap, clamp(uv + vec2( 0.000, -radius * 1.45), 0.002, 0.998)).rgb * 0.10;
-    float d = radius * 0.72;
-    sum += texture2D(uMirrorMap, clamp(uv + vec2( d,  d * 1.35), 0.002, 0.998)).rgb * 0.09;
-    sum += texture2D(uMirrorMap, clamp(uv + vec2(-d,  d * 1.35), 0.002, 0.998)).rgb * 0.09;
-    sum += texture2D(uMirrorMap, clamp(uv + vec2( d, -d * 1.35), 0.002, 0.998)).rgb * 0.09;
-    sum += texture2D(uMirrorMap, clamp(uv + vec2(-d, -d * 1.35), 0.002, 0.998)).rgb * 0.09;
+    vec3 sum = vec3(0.0);
+    if (uMirrorMobile > 0.5) {
+      sum = texture2D(uMirrorMap, clamp(uv, 0.002, 0.998)).rgb * 0.36;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2( radius,  0.000), 0.002, 0.998)).rgb * 0.16;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2(-radius,  0.000), 0.002, 0.998)).rgb * 0.16;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2( 0.000,  radius * 1.4), 0.002, 0.998)).rgb * 0.16;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2( 0.000, -radius * 1.4), 0.002, 0.998)).rgb * 0.16;
+    } else {
+      sum = texture2D(uMirrorMap, clamp(uv, 0.002, 0.998)).rgb * 0.22;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2( radius,  0.000), 0.002, 0.998)).rgb * 0.11;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2(-radius,  0.000), 0.002, 0.998)).rgb * 0.11;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2( 0.000,  radius * 1.45), 0.002, 0.998)).rgb * 0.10;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2( 0.000, -radius * 1.45), 0.002, 0.998)).rgb * 0.10;
+      float d = radius * 0.72;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2( d,  d * 1.35), 0.002, 0.998)).rgb * 0.09;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2(-d,  d * 1.35), 0.002, 0.998)).rgb * 0.09;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2( d, -d * 1.35), 0.002, 0.998)).rgb * 0.09;
+      sum += texture2D(uMirrorMap, clamp(uv + vec2(-d, -d * 1.35), 0.002, 0.998)).rgb * 0.09;
+    }
     return sum;
   }
 
@@ -377,6 +387,12 @@ export function GalleryScene({
     })
   }, [bays])
 
+  const bayById = useMemo(() => {
+    const map = new Map<string, GalleryBayInstance>()
+    for (let i = 0; i < bays.length; i++) map.set(bays[i].bayId, bays[i])
+    return map
+  }, [bays])
+
   const rightMeta = useMemo(() => bayMeta.filter((m) => m.bay.wall === 'right'), [bayMeta])
   const leftMeta = useMemo(() => bayMeta.filter((m) => m.bay.wall === 'left'), [bayMeta])
 
@@ -423,6 +439,79 @@ export function GalleryScene({
     }
     return { terrazzo, canvasBump, shadow, skylight, frames }
   }, [perf.terrazzoSize, perf.anisotropy])
+
+  // Single shared geometry + material pool across all 58 bays (~380 → ~15 GPU resources)
+  const sharedArtwork = useMemo<SharedArtworkResources>(() => {
+    const planeGeo = new THREE.PlaneGeometry(1, 1)
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1)
+    const backingMat = new THREE.MeshStandardMaterial({
+      color: '#ddd8cf',
+      roughness: 0.92,
+      metalness: 0.0,
+    })
+    const rabbetTopMat = new THREE.MeshBasicMaterial({
+      color: '#191614',
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    })
+    const rabbetSideMat = new THREE.MeshBasicMaterial({
+      color: '#191614',
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    })
+    const frameMats = {} as Record<FrameId, THREE.MeshStandardMaterial>
+    for (const opt of FRAME_OPTIONS) {
+      frameMats[opt.id] = new THREE.MeshStandardMaterial({
+        map: procedural.frames[opt.id],
+        roughness: opt.roughness,
+        metalness: opt.metalness,
+        envMapIntensity: opt.id === 'brass' ? 1.85 : 0.78,
+      })
+    }
+    return { planeGeo, boxGeo, backingMat, rabbetTopMat, rabbetSideMat, frameMats }
+  }, [procedural.frames])
+
+  // Shared skylight architecture materials & instanced ceiling beam geometry (120 → 2 draw calls!)
+  const archMaterials = useMemo(() => {
+    const soffitMat = new THREE.MeshStandardMaterial({
+      color: '#fbfaf8',
+      emissive: '#f4f3ef',
+      emissiveIntensity: 0.56,
+      roughness: 0.9,
+    })
+    const cofferMat = new THREE.MeshStandardMaterial({
+      color: '#f5f8fc',
+      emissive: '#e3effa',
+      emissiveIntensity: 0.44,
+      roughness: 0.88,
+    })
+    const beamMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      emissive: '#f8f7f4',
+      emissiveIntensity: 0.58,
+      roughness: 0.88,
+    })
+    const beamGeo = new THREE.BoxGeometry(1, 1, 1)
+    return { soffitMat, cofferMat, beamMat, beamGeo }
+  }, [])
+
+  const beamsMeshRef = useRef<THREE.InstancedMesh>(null)
+  useEffect(() => {
+    const mesh = beamsMeshRef.current
+    if (!mesh) return
+    const dummy = new THREE.Object3D()
+    for (let i = 0; i < ceilingBeams.length; i++) {
+      const b = ceilingBeams[i]
+      dummy.position.set(b.position.x, b.position.y, b.position.z)
+      dummy.rotation.set(0, b.rotationY, 0)
+      dummy.scale.set(b.width, b.height, b.depth)
+      dummy.updateMatrix()
+      mesh.setMatrixAt(i, dummy.matrix)
+    }
+    mesh.instanceMatrix.needsUpdate = true
+  }, [ceilingBeams])
 
   const { gl } = useThree()
   const floorMeshRef = useRef<THREE.Mesh>(null)
@@ -494,6 +583,7 @@ export function GalleryScene({
           uMirrorMap: { value: mirrorResources.rt?.texture ?? mirrorResources.fallbackTex },
           uMirrorMatrix: { value: new THREE.Matrix4() },
           uMirrorEnabled: { value: mirrorResources.rt ? 1.0 : 0.0 },
+          uMirrorMobile: { value: perf.isMobile ? 1.0 : 0.0 },
           uWidth: { value: HALF_WIDTH * 2 },
           uArtCount: { value: 0 },
           uArtPosXZ: { value: Array.from({ length: MAX_FLOOR_SLOTS }, () => new THREE.Vector2()) },
@@ -503,7 +593,7 @@ export function GalleryScene({
         },
         toneMapped: true,
       }),
-    [procedural.terrazzo, mirrorResources]
+    [procedural.terrazzo, mirrorResources, perf.isMobile]
   )
 
   // Pre-allocated uniform slot indices avoid creating & sorting arrays every frame
@@ -534,6 +624,16 @@ export function GalleryScene({
       procedural.shadow.dispose()
       procedural.skylight.dispose()
       FRAME_OPTIONS.forEach((f) => procedural.frames[f.id]?.dispose())
+      sharedArtwork.planeGeo.dispose()
+      sharedArtwork.boxGeo.dispose()
+      sharedArtwork.backingMat.dispose()
+      sharedArtwork.rabbetTopMat.dispose()
+      sharedArtwork.rabbetSideMat.dispose()
+      FRAME_OPTIONS.forEach((f) => sharedArtwork.frameMats[f.id]?.dispose())
+      archMaterials.soffitMat.dispose()
+      archMaterials.cofferMat.dispose()
+      archMaterials.beamMat.dispose()
+      archMaterials.beamGeo.dispose()
       disposeSharedPlaqueCache()
       mirrorResources.rt?.dispose()
       mirrorResources.fallbackTex.dispose()
@@ -541,7 +641,7 @@ export function GalleryScene({
       innerWallMaterial.dispose()
       floorMaterial.dispose()
     }
-  }, [geometries, procedural, mirrorResources, outerWallMaterial, innerWallMaterial, floorMaterial])
+  }, [geometries, procedural, sharedArtwork, archMaterials, mirrorResources, outerWallMaterial, innerWallMaterial, floorMaterial])
 
   const maxWallCount = Math.min(perf.wallSlots, MAX_WALL_SLOTS)
   const maxFloorCount = Math.min(perf.floorSlots, MAX_FLOOR_SLOTS)
@@ -604,7 +704,7 @@ export function GalleryScene({
     }
 
     const refS = focusedBayId
-      ? bays.find((b) => b.bayId === focusedBayId)?.s ?? cameraSRef.current
+      ? bayById.get(focusedBayId)?.s ?? cameraSRef.current
       : cameraSRef.current
 
     // Only re-sort nearest artworks when camera moves > 0.45 m or focus changes
@@ -725,7 +825,7 @@ export function GalleryScene({
   })
 
   const activeBayId = bays[activeBayIndex]?.bayId
-  const focusedBayObj = focusedBayId ? bays.find((b) => b.bayId === focusedBayId) ?? null : null
+  const focusedBayObj = focusedBayId ? bayById.get(focusedBayId) ?? null : null
 
   return (
     <>
@@ -797,33 +897,20 @@ export function GalleryScene({
         onClick={onBackgroundClick}
       />
 
-      {/* Sculpted Curved White Skylight Architecture */}
-      <mesh geometry={geometries.soffitLeft}>
-        <meshStandardMaterial color="#fbfaf8" emissive="#f4f3ef" emissiveIntensity={0.56} roughness={0.9} />
-      </mesh>
-      <mesh geometry={geometries.soffitRight}>
-        <meshStandardMaterial color="#fbfaf8" emissive="#f4f3ef" emissiveIntensity={0.56} roughness={0.9} />
-      </mesh>
-      <mesh geometry={geometries.cofferLeft}>
-        <meshStandardMaterial color="#f5f8fc" emissive="#e3effa" emissiveIntensity={0.44} roughness={0.88} />
-      </mesh>
-      <mesh geometry={geometries.cofferRight}>
-        <meshStandardMaterial color="#f5f8fc" emissive="#e3effa" emissiveIntensity={0.44} roughness={0.88} />
-      </mesh>
+      {/* Sculpted Curved White Skylight Architecture (shared materials + instanced louvers) */}
+      <mesh geometry={geometries.soffitLeft} material={archMaterials.soffitMat} />
+      <mesh geometry={geometries.soffitRight} material={archMaterials.soffitMat} />
+      <mesh geometry={geometries.cofferLeft} material={archMaterials.cofferMat} />
+      <mesh geometry={geometries.cofferRight} material={archMaterials.cofferMat} />
       <mesh geometry={geometries.skylightGlass}>
         <meshBasicMaterial map={procedural.skylight} />
       </mesh>
 
-      {ceilingBeams.map((beam) => (
-        <mesh
-          key={beam.key}
-          position={[beam.position.x, beam.position.y, beam.position.z]}
-          rotation={[0, beam.rotationY, 0]}
-        >
-          <boxGeometry args={[beam.width, beam.height, beam.depth]} />
-          <meshStandardMaterial color="#ffffff" emissive="#f8f7f4" emissiveIntensity={0.58} roughness={0.88} />
-        </mesh>
-      ))}
+      <instancedMesh
+        ref={beamsMeshRef}
+        args={[archMaterials.beamGeo, archMaterials.beamMat, ceilingBeams.length]}
+        frustumCulled={false}
+      />
 
       {/* Memoized 3D painting frames around the loop */}
       {bays.map((bay) => (
@@ -849,7 +936,7 @@ export function GalleryScene({
           texture={textures[bay.artwork.id] ?? null}
           canvasBump={procedural.canvasBump}
           shadowTexture={procedural.shadow}
-          frameTextures={procedural.frames}
+          shared={sharedArtwork}
           onSelectBay={onSelectBay}
           onHoverChange={onHoverBay}
         />

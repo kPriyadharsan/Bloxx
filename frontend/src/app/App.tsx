@@ -391,15 +391,17 @@ export default function App() {
     [bagItems]
   )
 
-  // Unbounded smooth wheel scroll around the 118 m closed loop!
+  // Unbounded smooth wheel scroll around the closed loop with normalized, clamped impulse
+  // so trackpads and free-spin mice never outrun or clip past the curved walls.
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
       if (activeSection !== 'gallery' || bagOpen || focusedBayId) return
       e.preventDefault()
       scrollVelocityRef.current = 0
-      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX
-      // Roughly 1 wheel notch (~100px) advances ~1.35 m smoothly around the loop forever
-      scrollSTargetRef.current += delta * 0.0135
+      const rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX
+      const modeScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 800 : 1
+      const deltaPx = THREE.MathUtils.clamp(rawDelta * modeScale, -220, 220)
+      scrollSTargetRef.current += deltaPx * 0.012
     }
     window.addEventListener('wheel', onWheel, { passive: false })
     return () => window.removeEventListener('wheel', onWheel)
@@ -702,9 +704,9 @@ export default function App() {
     const dt = Math.max(8, now - touchStartRef.current.t)
     const dx = touchStartRef.current.x - e.touches[0].clientX
     const dy = touchStartRef.current.y - e.touches[0].clientY
-    const deltaS = (dy + dx * 0.9) * 0.032
+    const deltaS = THREE.MathUtils.clamp((dy + dx * 0.9) * 0.028, -2.2, 2.2)
     touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: now }
-    const instVel = THREE.MathUtils.clamp((deltaS / dt) * 16.67, -1.25, 1.25)
+    const instVel = THREE.MathUtils.clamp((deltaS / dt) * 16.67, -0.65, 0.65)
     scrollVelocityRef.current = scrollVelocityRef.current * 0.45 + instVel * 0.55
     scrollSTargetRef.current += deltaS
   }
@@ -731,7 +733,8 @@ export default function App() {
     const dx = dragStartRef.current.x - e.clientX
     if (Math.abs(dx) > 6) isDraggingRef.current = true
     if (isDraggingRef.current) {
-      scrollSTargetRef.current = dragStartRef.current.scrollS + dx * 0.028
+      const clampedOffset = THREE.MathUtils.clamp(dx * 0.025, -22, 22)
+      scrollSTargetRef.current = dragStartRef.current.scrollS + clampedOffset
     }
   }
 
@@ -745,6 +748,11 @@ export default function App() {
   const handleBackgroundClick = useCallback(() => {
     if (isDraggingRef.current) return
     if (focusedBayId) {
+      if (leavingTimerRef.current) {
+        window.clearTimeout(leavingTimerRef.current)
+        leavingTimerRef.current = null
+      }
+      setLeavingBayId(null)
       setFocusedBayId(null)
     }
   }, [focusedBayId])

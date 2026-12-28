@@ -7,6 +7,8 @@ import { getSizeOption } from '../data/artworks'
 import type { SizeId } from '../data/artworks'
 import type { GalleryBayInstance } from './ArtworkFrame'
 import {
+  HALF_WIDTH,
+  WALL_HEIGHT,
   getCorridorCameraPoseAtS,
   getFocusCameraPoseAtS,
   loopDelta,
@@ -28,6 +30,9 @@ interface CameraRigProps {
 }
 
 const UP = new THREE.Vector3(0, 1, 0)
+const MAX_SCROLL_LEAD = 7.5
+const MAX_SCROLL_SPEED = 24.0
+const WALL_SAFETY_MARGIN = 0.65
 
 export function CameraRig({
   bays,
@@ -341,17 +346,26 @@ export function CameraRig({
       return
     }
 
-    // Integrate frame-rate-independent touch momentum directly in WebGL render loop (zero React re-renders!)
+    // Integrate frame-rate-independent touch momentum directly in WebGL render loop
     const vel = scrollVelocityRef.current
     if (vel !== 0) {
       const frameScale = dt * 60
       scrollSTargetRef.current += vel * frameScale
-      const nextVel = vel * Math.pow(0.92, frameScale)
+      const nextVel = vel * Math.pow(0.91, frameScale)
       scrollVelocityRef.current = Math.abs(nextVel) < 0.008 ? 0 : nextVel
     }
 
-    const sDamp = 1 - Math.exp(-(isMobile ? 6.0 : 5.6) * dt)
-    smoothSRef.current = THREE.MathUtils.lerp(smoothSRef.current, scrollSTargetRef.current, sDamp)
+    // Prevent runaway scroll backlog on rapid wheel spins / fast phone flicks
+    const lead = scrollSTargetRef.current - smoothSRef.current
+    if (Math.abs(lead) > MAX_SCROLL_LEAD) {
+      scrollSTargetRef.current = smoothSRef.current + Math.sign(lead) * MAX_SCROLL_LEAD
+    }
+
+    // Follow arc-length s smoothly along the loop rail with a hard speed cap
+    const sDamp = 1 - Math.exp(-(isMobile ? 6.4 : 6.0) * dt)
+    const rawStep = (scrollSTargetRef.current - smoothSRef.current) * sDamp
+    const maxStep = MAX_SCROLL_SPEED * dt
+    smoothSRef.current += THREE.MathUtils.clamp(rawStep, -maxStep, maxStep)
     const wrapped = wrapS(smoothSRef.current)
     cameraSRef.current = wrapped
 
@@ -382,17 +396,19 @@ export function CameraRig({
       biasDamp
     )
 
+    // Ride DIRECTLY along the curved rail pose instead of straight-line Euclidean chord lerp,
+    // so rapid corner scrolling can NEVER cut outside either curved wall!
     const pose = getCorridorCameraPoseAtS(wrapped, smoothWallBiasRef.current, aspect)
-    const posDamp = 1 - Math.exp(-(isMobile ? 7.8 : 8.4) * dt)
-    const lookDamp = 1 - Math.exp(-(isMobile ? 6.6 : 7.4) * dt)
+    const camSmp = sampleLoop(wrapped - (aspect < 0.85 ? 7.0 : 4.15))
+
     if (isMobile) {
-      cam.position.lerp(pose.position, posDamp)
-      lookAtRef.current.lerp(pose.lookAt, lookDamp)
+      targetPosScratch.current.copy(pose.position)
+      targetLookScratch.current.copy(pose.lookAt)
     } else {
       fwdScratch.current.copy(pose.lookAt).sub(pose.position).normalize()
       rightScratch.current.copy(fwdScratch.current).cross(UP).normalize()
-      const px = smoothPointerRef.current.x * 0.16
-      const py = -smoothPointerRef.current.y * 0.06
+      const px = smoothPointerRef.current.x * 0.14
+      const py = -smoothPointerRef.current.y * 0.05
       targetPosScratch.current
         .copy(pose.position)
         .addScaledVector(rightScratch.current, px)
@@ -400,11 +416,27 @@ export function CameraRig({
       targetLookScratch.current
         .copy(pose.lookAt)
         .addScaledVector(rightScratch.current, px * 0.35)
-      targetLookScratch.current.y += py * 0.4
-      cam.position.lerp(targetPosScratch.current, posDamp)
-      lookAtRef.current.lerp(targetLookScratch.current, lookDamp)
+      targetLookScratch.current.y += py * 0.35
     }
 
+    // Hard geometric containment guard keeps the camera strictly between both curved walls & floor/ceiling
+    const maxLat = HALF_WIDTH - WALL_SAFETY_MARGIN
+    const dxCenter = targetPosScratch.current.x - camSmp.position.x
+    const dzCenter = targetPosScratch.current.z - camSmp.position.z
+    const lat = dxCenter * camSmp.right.x + dzCenter * camSmp.right.z
+    if (Math.abs(lat) > maxLat) {
+      const push = Math.sign(lat) * maxLat - lat
+      targetPosScratch.current.x += camSmp.right.x * push
+      targetPosScratch.current.z += camSmp.right.z * push
+    }
+    targetPosScratch.current.y = THREE.MathUtils.clamp(
+      targetPosScratch.current.y,
+      0.65,
+      WALL_HEIGHT - 0.55
+    )
+
+    cam.position.copy(targetPosScratch.current)
+    lookAtRef.current.copy(targetLookScratch.current)
     cam.lookAt(lookAtRef.current)
   })
 

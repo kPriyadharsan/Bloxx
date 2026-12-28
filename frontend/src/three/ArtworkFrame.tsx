@@ -16,6 +16,15 @@ export interface GalleryBayInstance {
   isPrimary: boolean
 }
 
+export interface SharedArtworkResources {
+  planeGeo: THREE.PlaneGeometry
+  boxGeo: THREE.BoxGeometry
+  backingMat: THREE.MeshStandardMaterial
+  rabbetTopMat: THREE.MeshBasicMaterial
+  rabbetSideMat: THREE.MeshBasicMaterial
+  frameMats: Record<FrameId, THREE.MeshStandardMaterial>
+}
+
 interface ArtworkFrameProps {
   bay: GalleryBayInstance
   sizeId: SizeId
@@ -31,7 +40,7 @@ interface ArtworkFrameProps {
   texture: THREE.Texture | null
   canvasBump: THREE.Texture
   shadowTexture: THREE.Texture
-  frameTextures: Record<FrameId, THREE.Texture>
+  shared: SharedArtworkResources
   onSelectBay: (bay: GalleryBayInstance) => void
   onHoverChange?: (bayId: string | null) => void
 }
@@ -51,7 +60,7 @@ function ArtworkFrameInner({
   texture,
   canvasBump,
   shadowTexture,
-  frameTextures,
+  shared,
   onSelectBay,
   onHoverChange,
 }: ArtworkFrameProps) {
@@ -92,6 +101,7 @@ function ArtworkFrameInner({
   }, [hovered, bay.bayId, onHoverChange, isMobile])
 
   useFrame((_, delta) => {
+    if (hiddenInFocus) return
     const targetS = sizeOpt.scale
     const targetZ = !isMobile && hovered && !isFocused ? 0.036 : isFocused ? 0.015 : 0
     const dS = Math.abs(currentScale.current - targetS)
@@ -126,7 +136,7 @@ function ArtworkFrameInner({
   const h = BASE_ART_HEIGHT
   const m = frameId === 'none' ? 0 : frameOpt.moldingWidth
   const d = frameOpt.moldingDepth
-  const frameTex = frameTextures[frameId]
+  const frameMat = shared.frameMats[frameId]
 
   const isFrameless = frameId === 'none'
   const canvasZ = isFrameless ? d * 0.5 : d * 0.46
@@ -146,10 +156,10 @@ function ArtworkFrameInner({
       {/* Soft cast drop shadow right on plaster wall surface (replaces costly mobile real-time shadows) */}
       <mesh
         ref={shadowRef}
+        geometry={shared.planeGeo}
         position={[0.025, -0.058, -0.008]}
         scale={[w * sizeOpt.scale * 1.24, h * sizeOpt.scale * 1.24, 1]}
       >
-        <planeGeometry args={[1, 1]} />
         <meshBasicMaterial
           map={shadowTexture}
           transparent
@@ -182,21 +192,25 @@ function ArtworkFrameInner({
       >
         {/* Stretched canvas backing box */}
         <mesh
+          geometry={shared.boxGeo}
+          scale={[w, h, canvasZ]}
           position={[0, 0, canvasZ * 0.5 - 0.006]}
+          material={isFrameless ? undefined : shared.backingMat}
           castShadow={enableShadows}
           receiveShadow={enableShadows}
         >
-          <boxGeometry args={[w, h, canvasZ]} />
-          <meshStandardMaterial
-            color={isFrameless ? artwork.spillColor : '#ddd8cf'}
-            roughness={0.92}
-            metalness={0.0}
-          />
+          {isFrameless && (
+            <meshStandardMaterial color={artwork.spillColor} roughness={0.92} metalness={0.0} />
+          )}
         </mesh>
 
         {/* Primary painting surface — keyed on texture UUID so async textures bind immediately */}
-        <mesh position={[0, 0, canvasZ + 0.002]} receiveShadow={enableShadows}>
-          <planeGeometry args={[w, h]} />
+        <mesh
+          geometry={shared.planeGeo}
+          scale={[w, h, 1]}
+          position={[0, 0, canvasZ + 0.002]}
+          receiveShadow={enableShadows}
+        >
           <meshStandardMaterial
             key={texture ? texture.uuid : 'placeholder'}
             map={texture ?? undefined}
@@ -209,74 +223,60 @@ function ArtworkFrameInner({
           />
         </mesh>
 
-        {/* Architectural beveled 4-sided molding frame */}
+        {/* Architectural beveled 4-sided molding frame (shares cached GPU materials across all 58 bays) */}
         {!isFrameless && (
           <group>
             <mesh
+              geometry={shared.boxGeo}
+              material={frameMat}
+              scale={[w + m * 2, m, d]}
               position={[0, h / 2 + m / 2, d / 2 - 0.004]}
               castShadow={enableShadows}
               receiveShadow={enableShadows}
-            >
-              <boxGeometry args={[w + m * 2, m, d]} />
-              <meshStandardMaterial
-                map={frameTex}
-                roughness={frameOpt.roughness}
-                metalness={frameOpt.metalness}
-                envMapIntensity={frameId === 'brass' ? 1.85 : 0.78}
-              />
-            </mesh>
+            />
             <mesh
+              geometry={shared.boxGeo}
+              material={frameMat}
+              scale={[w + m * 2, m, d]}
               position={[0, -(h / 2 + m / 2), d / 2 - 0.004]}
               castShadow={enableShadows}
               receiveShadow={enableShadows}
-            >
-              <boxGeometry args={[w + m * 2, m, d]} />
-              <meshStandardMaterial
-                map={frameTex}
-                roughness={frameOpt.roughness}
-                metalness={frameOpt.metalness}
-                envMapIntensity={frameId === 'brass' ? 1.85 : 0.78}
-              />
-            </mesh>
+            />
             <mesh
+              geometry={shared.boxGeo}
+              material={frameMat}
+              scale={[m, h, d]}
               position={[-(w / 2 + m / 2), 0, d / 2 - 0.004]}
               castShadow={enableShadows}
               receiveShadow={enableShadows}
-            >
-              <boxGeometry args={[m, h, d]} />
-              <meshStandardMaterial
-                map={frameTex}
-                roughness={frameOpt.roughness}
-                metalness={frameOpt.metalness}
-                envMapIntensity={frameId === 'brass' ? 1.85 : 0.78}
-              />
-            </mesh>
+            />
             <mesh
+              geometry={shared.boxGeo}
+              material={frameMat}
+              scale={[m, h, d]}
               position={[w / 2 + m / 2, 0, d / 2 - 0.004]}
               castShadow={enableShadows}
               receiveShadow={enableShadows}
-            >
-              <boxGeometry args={[m, h, d]} />
-              <meshStandardMaterial
-                map={frameTex}
-                roughness={frameOpt.roughness}
-                metalness={frameOpt.metalness}
-                envMapIntensity={frameId === 'brass' ? 1.85 : 0.78}
-              />
-            </mesh>
+            />
             {/* Inner rabbet shadow lip */}
-            <mesh position={[0, h / 2 - 0.005, canvasZ + 0.004]}>
-              <planeGeometry args={[w, 0.016]} />
-              <meshBasicMaterial color="#191614" transparent opacity={0.28} depthWrite={false} />
-            </mesh>
-            <mesh position={[-(w / 2 - 0.005), 0, canvasZ + 0.004]}>
-              <planeGeometry args={[0.016, h]} />
-              <meshBasicMaterial color="#191614" transparent opacity={0.22} depthWrite={false} />
-            </mesh>
-            <mesh position={[w / 2 - 0.005, 0, canvasZ + 0.004]}>
-              <planeGeometry args={[0.016, h]} />
-              <meshBasicMaterial color="#191614" transparent opacity={0.22} depthWrite={false} />
-            </mesh>
+            <mesh
+              geometry={shared.planeGeo}
+              material={shared.rabbetTopMat}
+              scale={[w, 0.016, 1]}
+              position={[0, h / 2 - 0.005, canvasZ + 0.004]}
+            />
+            <mesh
+              geometry={shared.planeGeo}
+              material={shared.rabbetSideMat}
+              scale={[0.016, h, 1]}
+              position={[-(w / 2 - 0.005), 0, canvasZ + 0.004]}
+            />
+            <mesh
+              geometry={shared.planeGeo}
+              material={shared.rabbetSideMat}
+              scale={[0.016, h, 1]}
+              position={[w / 2 - 0.005, 0, canvasZ + 0.004]}
+            />
           </group>
         )}
       </group>
@@ -284,9 +284,10 @@ function ArtworkFrameInner({
       {/* Wall-mounted title + artist plaque painted cleanly below the frame */}
       <mesh
         ref={plaqueRef}
+        geometry={shared.planeGeo}
+        scale={[0.96, 0.24, 1]}
         position={[0, -(h * sizeOpt.scale) / 2 - m * sizeOpt.scale - 0.165, -0.004]}
       >
-        <planeGeometry args={[0.96, 0.24]} />
         <meshBasicMaterial
           key={plaqueTexture.uuid}
           map={plaqueTexture}

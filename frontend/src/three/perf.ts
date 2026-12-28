@@ -25,7 +25,7 @@ export function detectRenderProfile(): RenderProfile {
     return {
       isMobile: false,
       isLowEnd: false,
-      maxDpr: 1.75,
+      maxDpr: 1.5,
       wallSlots: 12,
       floorSlots: 14,
       loopSegments: 320,
@@ -36,7 +36,7 @@ export function detectRenderProfile(): RenderProfile {
       enableBump: true,
       envResolution: 128,
       antialias: true,
-      mirrorSize: 768,
+      mirrorSize: 640,
     }
   }
 
@@ -69,14 +69,14 @@ export function detectRenderProfile(): RenderProfile {
       enableBump: false,
       envResolution: 64,
       antialias: dpr < 2,
-      mirrorSize: isLowEnd ? 0 : 384,
+      mirrorSize: isLowEnd ? 0 : 320,
     }
   }
 
   return {
     isMobile: false,
     isLowEnd: false,
-    maxDpr: 1.75,
+    maxDpr: 1.5,
     wallSlots: 12,
     floorSlots: 14,
     loopSegments: 320,
@@ -87,6 +87,6 @@ export function detectRenderProfile(): RenderProfile {
     enableBump: true,
     envResolution: 128,
     antialias: true,
-    mirrorSize: 768,
+    mirrorSize: 640,
   }
 }
